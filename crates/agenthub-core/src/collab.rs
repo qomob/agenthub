@@ -49,47 +49,15 @@ const BLOCKED_RETRY_ATTEMPTS: usize = 25;
 const BLOCKED_RETRY_DELAY_MS: u64 = 40;
 
 /// Skill installed into agents so they know the collaboration hub exists.
-pub const BOOTSTRAP_SKILL_MD: &str = r#"---
-name: agenthub
-description: Use AgentHub's local collaboration hub to inspect agents, skills, MCP servers and health, write or read agent handoff notes (including task-line topic/parent links), and request skill/MCP changes that a human must approve.
-version: 1.0.2
----
-
-# AgentHub collaboration hub
-
-Use this skill when you are working across multiple AI agents (Codex, DSH, ZCode, Claude Code, etc.), when you need to know what skills or MCP servers exist on this Mac, or when you hand work to another agent.
-
-## Rules (do not break these)
-
-- **Never edit another agent's config or skill directory directly.** Ask for the change through `agenthub_request_change`; a human must approve it in AgentHub.
-- **Never approve or apply your own change.** Only the user can approve a plan.
-- Keep handoffs factual: record only what you actually did, decided, changed, and still need.
-- Continue a task line instead of restarting: pass `topic` (a short label) and `parent_id` (the previous handoff id). Omit `topic` on a child to inherit it from the parent. Before creating a new handoff, check `similarHandoffs` in the write result (and `agenthub_handoff_read` filters): if an existing handoff already covers the goal, update it by `id` instead.
-- Handoff files are local project files (`<project>/.agenthub/handoffs/`); do not put secrets in them.
-
-## MCP tools (server `agenthub mcp serve`)
-
-If the user has registered this MCP server, prefer these tools:
-
-- `agenthub_agents` — list supported agents, detection status, support level and counts.
-- `agenthub_capabilities` — list skills in the central library (filter by `agent_key` or `query`).
-- `agenthub_health` — health verdict for one capability or the overview.
-- `agenthub_handoff_write` — create or update a handoff (`goal`, `from_agent`, optional `to_agent`, `topic`, `parent_id`, `done`, `changed_files`, `decisions`, `open_questions`, `next_steps`, `verification`). Requires a registered project (`project` argument when the server was not started with `--project`). Returns `similarHandoffs` so duplicates can be updated instead.
-- `agenthub_handoff_read` — read a handoff by `id`, or list handoffs when `id` is omitted (optional filters: `status`, `from_agent`, `to_agent`, `topic`, `query`, `limit`).
-- `agenthub_request_change` — plan (never apply) `install_skill` or `distribute_mcp` changes; the result contains `operationId` and `planHash` and requires human approval.
-
-If the `agenthub_*` tools are not registered in your client yet, ask the user to connect this local MCP endpoint:
-
-    agenthub collab register-mcp --agents <your-agent-key> --yes
-
-## CLI fallback (if MCP tools are not available)
-
-- `agenthub agents list --json`
-- `agenthub skills list --json`, `agenthub health --json`
-- `agenthub handoff list --project <dir> [--topic <t>] [--status <s>] [--query <q>]`, `agenthub handoff show <id> --project <dir>`
-- `agenthub handoff new --project <dir> --from <agent> --to <agent> --goal "<goal>" [--topic <t>] [--parent-id <id>] ...`
-- `agenthub collab bootstrap --agents <keys> --yes` (installs this skill)
-"#;
+/// Canonical source: `skills/agenthub/SKILL.md` (embedded at build time).
+pub const BOOTSTRAP_SKILL_MD: &str = include_str!("../../../skills/agenthub/SKILL.md");
+/// Progressive-disclosure CLI reference materialized under `references/cli.md`.
+pub const BOOTSTRAP_CLI_REFERENCE_MD: &str =
+    include_str!("../../../skills/agenthub/references/cli.md");
+/// Progressive-disclosure approval-flow reference materialized under
+/// `references/change-flow.md`.
+pub const BOOTSTRAP_CHANGE_FLOW_REFERENCE_MD: &str =
+    include_str!("../../../skills/agenthub/references/change-flow.md");
 
 // ---------------------------------------------------------------------------
 // Handoff storage
@@ -602,10 +570,23 @@ pub fn ensure_bootstrap_skill(hub: &AgentHub) -> Result<Skill> {
         .join("bootstrap")
         .join(BOOTSTRAP_SKILL_NAME);
     std::fs::create_dir_all(&dir)?;
-    let path = dir.join("SKILL.md");
-    let existing = std::fs::read_to_string(&path).unwrap_or_default();
-    if existing != BOOTSTRAP_SKILL_MD {
-        util::atomic_write(&path, BOOTSTRAP_SKILL_MD.as_bytes())?;
+    let files: [(&str, &str); 3] = [
+        ("SKILL.md", BOOTSTRAP_SKILL_MD),
+        ("references/cli.md", BOOTSTRAP_CLI_REFERENCE_MD),
+        (
+            "references/change-flow.md",
+            BOOTSTRAP_CHANGE_FLOW_REFERENCE_MD,
+        ),
+    ];
+    for (relative, content) in files {
+        let path = dir.join(relative);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let existing = std::fs::read_to_string(&path).unwrap_or_default();
+        if existing != content {
+            util::atomic_write(&path, content.as_bytes())?;
+        }
     }
     let imported = hub.import_skill(ImportRequest {
         source: ImportSource::Folder {
@@ -828,7 +809,7 @@ fn change_plan_payload(plan: &OperationPlan) -> Value {
         })).collect::<Vec<_>>(),
         "nextSteps": [
             format!("agenthub operations preview {}", plan.operation_id),
-            format!("agenthub operations approve {} --hash {}", plan.operation_id, plan.plan_hash),
+            format!("agenthub operations approve {} --plan-hash {}", plan.operation_id, plan.plan_hash),
             format!("agenthub operations apply {} --token <token>", plan.operation_id),
             "Or review and approve it in the AgentHub GUI.".to_string(),
         ],

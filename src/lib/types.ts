@@ -590,6 +590,8 @@ export interface OperationView {
   expiresAt: string | null
   approvalState: string
   approvedAt: string | null
+  /** Actor label that approved the plan (`local-user(cli|gui)`). */
+  approvedBy?: string | null
   recoveryState: string | null
   steps: OperationStepView[]
 }
@@ -602,6 +604,8 @@ export interface ApprovalGrant {
   approvalToken: string
   approvedAt: string
   expiresAt: string
+  /** Surface that approved the plan (`local` | `cli` | `gui`). */
+  callerRole?: string
 }
 
 /** Result of `operations_recover`. */

@@ -5,7 +5,7 @@
 
 CLI 是同一引擎的薄前端，**默认只打印计划，不会写 Agent 目录**。全局参数：`--home <DIR>`（等价 `AGENTHUB_HOME`，用于隔离测试）、`--json`。
 
-退出码：`0` 成功；`1` 失败；`2` 部分成功 / 计划包含 blocked/conflict / 缺少 `--yes`。
+退出码：`0` 成功；`1` 旧（legacy）命令的通用失败；`2` 部分成功 / 计划包含 blocked/conflict / 缺少 `--yes`；`3` 无效输入 / 不支持的 v3.1 能力；`4` 需要审批 / 计划过期 / 审批过期或 token 错误；`5` 运行时失败 / 需要人工恢复。v3.1 命令（`operations preview|approve|apply|recover`、`agents inspect`）在 `--json` 下使用共享 `ApiResult` 信封（成功写 stdout，失败写 stderr）。
 
 ```bash
 BIN=./target/debug/agenthub
@@ -84,6 +84,27 @@ $BIN --home "$AGENTHUB_HOME" doctor
 
 ---
 
+## v3.1 审批链（operations preview / approve / apply / recover）
+
+v3.1 把外部写入拆成「计划 → 显式审批（绑定 plan hash、一次性 token、15 分钟 TTL）→ apply」。`operations preview` 只读；`operations approve` 打印的 token 只出现一次，数据库只存其 SHA-256。
+
+```bash
+BIN=./target/debug/agenthub
+
+$BIN operations list --limit 20
+$BIN operations preview <operation-id>          # planHash, approvalState, approvedBy, journal
+$BIN operations approve <operation-id> --plan-hash <planHash>   # prints one-time token once
+$BIN operations apply <operation-id> --token <token> [--idempotency-key KEY]
+$BIN operations recover <operation-id>
+```
+
+- **调用者角色**：CLI 的 `operations approve` / `apply` 以 `CallerRole::Cli` 调用，审批记录为 `local-user(cli)`，并在 `operations preview` 中显示为 `approved by`；GUI/Tauri 审批记录为 `local-user(gui)`；旧的直接 API（`approve_operation` / `apply_operation_approved`）等价于 `Local`（`local-user`）。`Mcp` / `Remote` 调用者默认拒绝审批与 apply（在获取锁、读写状态或访问磁盘之前返回 `Blocked`）。
+- **token 语义**：一次性、15 分钟 TTL、数据库只存 SHA-256；`approve` 绑定的 plan hash 与当前计划不一致、token 错误或过期都以退出码 4 失败。apply 成功后操作状态不再是 `planned`，同一 token 不能再次 apply；`--idempotency-key` 可让重试复用已存结果。
+- **recover**：按 `operation_steps` journal 逆序恢复本操作写入且当前 hash 仍等于 `after_hash` 的目标；外部改动保留并报 `needs_manual_recovery`（退出码 5）。
+- **失败输出**：`--json` 下成功/失败都使用共享 `ApiResult` 信封（`{ok, data|error, requestId}`）；失败信封写到 stderr，`error.code` 与退出码由同一分类产生。
+- **退出码**：`0` 成功；`2` 部分成功；`3` 无效输入 / 不支持；`4` 计划过期 / 需要审批 / 审批过期 / token 错误；`5` 运行时失败 / 需要人工恢复（例如 `needs_manual_recovery`）。旧命令仍使用 `1` 作为通用失败。
+
+---
 
 ## 跨 Agent 协作底座（L1–L3，2026-12-24）
 

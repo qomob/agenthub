@@ -769,6 +769,13 @@ fn mcp_request_change_plans_without_applying_or_approving() {
     assert_eq!(plan["approvalRequired"], true);
     assert_eq!(plan["approvalState"], "none");
     assert!(!plan["planHash"].as_str().unwrap_or_default().is_empty());
+    let steps = plan["nextSteps"].as_array().expect("next steps");
+    assert!(
+        steps
+            .iter()
+            .any(|step| step.as_str().unwrap_or_default().contains("--plan-hash")),
+        "approval hint must use the real CLI flag: {steps:?}"
+    );
     let install_op = plan["operationId"].as_str().expect("operation id").to_string();
     assert!(
         !fixture.home.join(".codex/skills/collab-demo").exists(),
@@ -848,6 +855,25 @@ fn bootstrap_skill_is_imported_idempotently_and_deploys_via_plan_apply() {
     let text = fs::read_to_string(deployed).expect("read deployed skill");
     assert!(text.contains("agenthub_request_change"));
     assert!(text.contains("Never edit another agent's config"));
+    let cli_reference = fixture
+        .home
+        .join(".codex/skills/agenthub/references/cli.md");
+    assert!(
+        cli_reference.is_file(),
+        "bootstrap skill must deploy references/cli.md"
+    );
+    let cli_text = fs::read_to_string(cli_reference).expect("read cli reference");
+    assert!(cli_text.contains("operations approve"));
+    assert!(cli_text.contains("--plan-hash"));
+    let change_flow = fixture
+        .home
+        .join(".codex/skills/agenthub/references/change-flow.md");
+    assert!(
+        change_flow.is_file(),
+        "bootstrap skill must deploy references/change-flow.md"
+    );
+    let change_flow_text = fs::read_to_string(change_flow).expect("read change flow");
+    assert!(change_flow_text.contains("agenthub_request_change"));
 }
 
 #[test]

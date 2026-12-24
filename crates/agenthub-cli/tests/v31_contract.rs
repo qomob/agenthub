@@ -269,6 +269,10 @@ fn approve_then_apply_succeeds_with_request_id_and_plan_hash() {
         "approve must echo the approved plan hash"
     );
     assert_eq!(approve_envelope["data"]["operationId"], operation_id);
+    assert_eq!(
+        approve_envelope["data"]["callerRole"], "cli",
+        "CLI approvals must be tagged with the cli caller role"
+    );
     let token = approve_envelope["data"]["approvalToken"]
         .as_str()
         .expect("one-time approval token")

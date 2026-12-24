@@ -811,6 +811,9 @@ pub struct OperationView {
     pub approval_state: String,
     #[serde(default)]
     pub approved_at: Option<String>,
+    /// Actor label that granted the approval (`local-user(cli|gui)`).
+    #[serde(default)]
+    pub approved_by: Option<String>,
     #[serde(default)]
     pub recovery_state: Option<String>,
     #[serde(default)]
@@ -843,6 +846,47 @@ pub struct OperationStepView {
     pub finished_at: Option<String>,
 }
 
+/// Which local surface (or future non-local entry point) issued an approval
+/// or apply request. Only local trusted surfaces may approve or redeem a
+/// plan; `Mcp` / `Remote` are denied by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CallerRole {
+    Local,
+    Cli,
+    Gui,
+    Mcp,
+    Remote,
+}
+
+impl CallerRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CallerRole::Local => "local",
+            CallerRole::Cli => "cli",
+            CallerRole::Gui => "gui",
+            CallerRole::Mcp => "mcp",
+            CallerRole::Remote => "remote",
+        }
+    }
+
+    /// Only local user surfaces may approve or apply a plan.
+    pub fn is_trusted_local(self) -> bool {
+        matches!(self, CallerRole::Local | CallerRole::Cli | CallerRole::Gui)
+    }
+
+    /// Label recorded in `operations.approved_by` and audit events.
+    pub fn actor_label(self) -> &'static str {
+        match self {
+            CallerRole::Local => "local-user",
+            CallerRole::Cli => "local-user(cli)",
+            CallerRole::Gui => "local-user(gui)",
+            CallerRole::Mcp => "mcp-caller",
+            CallerRole::Remote => "remote-caller",
+        }
+    }
+}
+
 /// One-time approval grant returned by `operations_approve`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -852,6 +896,8 @@ pub struct ApprovalGrant {
     pub approval_token: String,
     pub approved_at: String,
     pub expires_at: String,
+    /// Which surface approved the plan; non-local roles are refused.
+    pub caller_role: CallerRole,
 }
 
 /// v3.1 per-agent feature evidence. `support_state` and `evidence_level` are

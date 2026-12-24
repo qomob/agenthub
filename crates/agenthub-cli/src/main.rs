@@ -2824,6 +2824,9 @@ fn cmd_operations_preview(ctx: &Ctx, args: OperationIdArgs) -> CliResult<u8> {
             view.approved_at.as_deref().unwrap_or("-"),
             view.expires_at.as_deref().unwrap_or("-")
         );
+        if let Some(approved_by) = &view.approved_by {
+            println!("  approved by: {approved_by}");
+        }
         if let Some(recovery_state) = &view.recovery_state {
             println!("  recovery state: {recovery_state}");
         }
@@ -2861,7 +2864,8 @@ fn cmd_operations_preview(ctx: &Ctx, args: OperationIdArgs) -> CliResult<u8> {
 fn cmd_operations_approve(ctx: &Ctx, args: ApproveArgs) -> CliResult<u8> {
     let grant = api_call(
         ApiContext::Approve,
-        ctx.hub.approve_operation(&args.id, &args.plan_hash),
+        ctx.hub
+            .approve_operation_as(CallerRole::Cli, &args.id, &args.plan_hash),
     )?;
     ctx.emit_api_success(&grant)?;
     if !ctx.json {
@@ -2881,7 +2885,8 @@ fn cmd_operations_approve(ctx: &Ctx, args: ApproveArgs) -> CliResult<u8> {
 fn cmd_operations_apply(ctx: &Ctx, args: ApplyArgs) -> CliResult<u8> {
     let result = api_call(
         ApiContext::Apply,
-        ctx.hub.apply_operation_approved(
+        ctx.hub.apply_operation_approved_as(
+            CallerRole::Cli,
             &args.id,
             &args.token,
             args.idempotency_key.as_deref(),

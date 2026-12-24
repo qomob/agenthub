@@ -2,6 +2,7 @@
 
 > 状态基准：2026-10-20。以 `crates/agenthub-core/src/util.rs`、`skill.rs`、`ops.rs`、`mcp.rs`、`src-tauri/src/lib.rs`、`src-tauri/tauri.conf.json` 的实现为准。
 > 标记：**已验证** = 代码实现存在且本次阅读/实测确认；**未验证** = 代码存在但缺少运行验证；**未实现** = 无代码。
+> 2026-12-25 增补：控制强度分级、CallerRole 审批面、撤销与恢复入口（记录见 `docs/proposals/ORCA_LESSONS_2026-12-25.md`）。
 
 ---
 
@@ -14,6 +15,78 @@
 5. **数据库不是密钥库**：Library、备份、快照、SQLite 都按普通用户文件保护，没有额外加密。
 
 > 重要：AgentHub 目前**不是 App Sandbox 应用**，没有 entitlements、没有代码签名/公证配置、没有内置提权。它以当前用户权限运行，能读写用户可访问的任意路径——安全边界依赖「路径白名单 + 事务 + 用户确认」，而不是操作系统沙箱。这是 MVP 的明确限制。
+
+## 0.1 控制强度分级（确定性执行 / 环境依赖 / 仅提示 / 非目标）
+
+> 目的：把「代码强制、可回归测试」「依赖环境、尚未实测」「只是提示/约定」「明确不做」分开写，避免把提示或环境假设当成安全保证。**除表 A 外，其余均不构成安全保证（not a guarantee）。** 本节思路见 `docs/proposals/ORCA_LESSONS_2026-12-25.md` 切片 C。
+
+### 表 A：确定性执行（代码强制，可回归测试）
+
+| 控制 | 实现与行为 | 代码 / 测试 |
+|---|---|---|
+| preflight 校验，失败零写入 | apply 在获取库锁与任何磁盘写入之前逐项检查：目标必须是绝对路径且有父/文件名；`Conflict` 无 `force` 直接拒绝；Create/Replace/Remove 与计划 `current_hash` 不符拒绝（MCP 条目按条目 hash）。任一 preflight 校验失败，整次 apply 返回错误且零写入。 | `ops.rs::Executor::apply`、`preflight`（约 186/379 行起） |
+| plan hash 绑定审批 | `plan_digest` 只取计划的语义 payload（target/action/strategy/currentHash/desiredHash/capabilityId/versionId/agentId/agentKey/installKind/configKey/scope/payload），排序后做 canonical JSON 的 SHA-256；warning/diff 等 UI 字段不参与。approve 与 apply 都校验 plan hash。 | `ops.rs::plan_digest`；`contract.rs::canonical_sha256` |
+| 一次性 approval token + TTL | token 由两个 UUIDv4 拼接生成，只返回调用方一次；DB 只存 SHA-256（`approval_token_hash`），比对用常量时间比较；`APPROVAL_TTL_MINUTES = 15`，过期拒绝；apply 后操作离开 `planned`，同一 token 无法重放。 | `ops.rs::new_approval_token` / `approval_token_hash` / `approval_is_expired` / `APPROVAL_TTL_MINUTES`；`service.rs::apply_operation_approved_locked` |
+| 审批调用者角色默认拒绝 | `CallerRole::{Local, Cli, Gui}` 为可信本地面；`Mcp` / `Remote` 在获取任何锁、读写状态或访问磁盘之前返回 `Error::Blocked`。core 契约映射为 `PERMISSION_DENIED`；CLI 的 v3.1 approve/apply 上下文把审批/过期族的 `Blocked`/`Conflict`（approve 还包括 `ExternalModification`）归类为 `PLAN_STALE`（退出码 4）。 | `model.rs::CallerRole::is_trusted_local`；`service.rs::approve_operation_as` / `apply_operation_approved_as`；见下文「审批调用者角色」 |
+| CAS 外部修改拒绝覆盖 | apply preflight 拒绝与计划 hash 不符的 Create/Replace/Remove；回滚时 skill 目录目标被外部修改则返回 `ExternalModification`、拒绝覆盖；自动补偿只撤销仍等于本操作写入 hash 的目标，否则停止并标记 `needs_manual_recovery`；`recover` 只恢复当前 hash 仍等于 `after_hash` 的步骤。 | `ops.rs::preflight`、`undo_item`、`recover`；`service.rs` 回滚/恢复入口 |
+| 跨进程互斥 | `runtime.rs` 对 `<data_dir>/runtime.lock` 加 advisory `flock`，修改类 service 入口持有、只读入口不加锁；flock 随进程崩溃由 OS 自动释放，锁文件永不 unlink（避免 unlink 竞争）。Executor 另持 `<library_root>/.agenthub.lock` 串行化库写入。 | `runtime.rs::acquire`；`ops.rs::acquire_lock`；`crates/agenthub-core/tests/runtime_lock.rs` |
+| 快照 / 回滚 / journal 恢复 | apply 前对每个目标快照（目录复制 / 文件复制 / symlink 目标记录 / absent 记录）；失败逆序补偿；`operation_steps` 持久化 journal，`recover` 按 journal 逆序恢复本操作写入且未被外部改动的目标；同一 operation 只能回滚一次。 | `ops.rs::snapshot_target` / `rollback` / `recover`；`service.rs::recover_operation` |
+| 凭据仅存 Keychain，计划剥离 | env 与 header 值只写 macOS Keychain（service `com.agenthub.mcp`）；DB 与计划 payload 只保留 key/header 名；执行时从 Keychain 重建完整条目并校验条目 hash；写入 Keychain 默认走 `security -i` stdin（含引号/反斜杠/换行的值回退 argv，属残余风险）。 | `mcp.rs::set_secret` / `get_secret` / `apply_config_item`；`tests/mcp.rs` |
+| 诊断导出脱敏 | 导出时 URL 去掉 query/fragment/userinfo，仅留 `scheme://host[:port]/path`；stdio argv 中常见 secret flag（`--api-key`/`--token`/`--secret`/`--header` 等）的后随值或 `flag=value` 值替换为 `[REDACTED]`（启发式，不识别自定义 flag）；路径把 `$HOME` 前缀折叠为 `~`。 | `redact.rs::redact_url` / `redact_args` / `fold_home`；`crates/agenthub-core/tests/safety_fixes.rs` |
+| 导入边界与原子写 | zip：条目数 ≤ 4000、解压总量 ≤ 100MB、拒绝 NUL/路径穿越/绝对路径/symlink 条目、规范化后必须仍在解压根内；原子写使用临时文件 + fsync + rename（目录 staging + rename，symlink 建后校验）。 | `skill.rs`（`MAX_ARCHIVE_*`）；`util.rs::atomic_write` / `copy_dir` |
+| 验证层只读/确定性/不联网/不执行脚本 | 静态审计与依赖诊断只读文本/目录，不执行 skill 脚本、不联网；只有白名单 runtime 探测会执行 `--version`（2s 超时）；规则固定排序、无 AI 评分、无随机。 | `audit.rs` / `deps.rs`（见 §3.4） |
+| 审计日志与事件 | JSONL `operations.log` 只记 ts/event 与非敏感字段（operationId/kind/status/items/force/error/hash 等），不记 secret；DB `audit_events` 记 actor/event_key/operation_id/脱敏 JSON，`operation.approved` 与 `operation.apply` 记 `callerRole`、`planHash` 与 actor 标签。 | `ops.rs::audit_log`；`service.rs::approve_operation_as` / `apply_operation_approved_locked`；`tests/v31_operations.rs` |
+
+### 表 B：环境依赖 / 未验证（代码存在但证据不足）
+
+| 项 | 现状 |
+|---|---|
+| symlink 支持 | `SymlinkSupport` 按 adapter 标 `Supported` / `Unverified` / `Unsupported`（仅 DSH 标 `Supported`，其余多数为 `Unverified`）；Agent 状态另有 `VerificationRequired`（未验证仍可安装，见 R7）；真实 Agent 是否跟随/正确处理 symlink 未逐一实测。 |
+| 真实 Keychain 正向写入 | `set_secret` 代码存在（`security -i` 优先），但正向写入缺少自动化/本机实测证据；缺失时计划 blocked 有验证。 |
+| 真实 MCP 目标写入 | 写配置与条目 hash 回读逻辑存在，真实 Agent 配置文件的端到端写入未作为自动化测试验证。 |
+| GUI XSS 自动化测试 | 渲染不使用 `v-html` 且 CSP 限制脚本，但尚无自动化注入测试（仅人工运行验收）。 |
+| 非 macOS | symlink 实现与 Keychain 仅支持 macOS；Windows/Linux 未验证，MVP 仅 macOS Apple Silicon。 |
+| 签名 / 公证 | `.app` / `.dmg` 已产出但未签名、未公证，分发给他人前需完成 Developer ID + notarization。 |
+| 并发中断 / 磁盘满 | runtime lock 与恢复逻辑存在，但没有故障注入测试；kill 中断、ENOSPC 等场景未验证。 |
+
+### 表 C：仅提示 / 约定（不能当作安全保证）
+
+| 项 | 说明 |
+|---|---|
+| SKILL.md 本身是提示词 | 内容是给 Agent 的指令；恶意 skill 可以指示 Agent 读文件、联网或执行命令。AgentHub 只负责分发，不约束 Agent 运行时行为。 |
+| 静态审计是启发式 | 覆盖已知高危模式，非完备；混淆、动态生成、二进制 payload 可能漏报，也可能误报。finding 只能辅助判断，不能作为安全证明。 |
+| 人工验证证据是用户输入 | `validations_record` 的 notes/evidence 不做真实性、防伪或来源校验；manual passed 只是人工声明。 |
+| UI 警示文案只是 UX | 「未验证」「凭据写入警告」「需要重启」等提示只是提醒；除非有对应代码 gate，否则不阻断写入。 |
+| Git 仓库来源不校验签名 | `skills import --git` 只做浅克隆并删除 `.git`，不验证 commit 签名、作者或来源可信度。 |
+| 提示词里的规则只是建议 | 写在 `SKILL.md` 里的「不要直接改其他 Agent 配置」「不要存 secret」「不 merge/draft」等规则，如果没有代码强制，就只是对遵守者的约定，不是安全边界。 |
+
+### 非目标（Non-goals）
+
+- 没有 App Sandbox / entitlements，应用以当前用户权限运行，可读写该用户可访问的任意路径。
+- 不提权，不使用 sudo / 授权弹窗。
+- 不防同用户恶意进程：同一用户下的进程可以绕过 AgentHub 直接读写目标文件或访问 Keychain。
+- 不阻止 Agent 绕过 AgentHub 直接改文件：Agent 自身拥有用户权限，AgentHub 的事务与审计只覆盖经过它的写入。
+- 快照、备份、SQLite 数据库不加密，按普通用户文件权限保护。
+- 不做网络防护 / DLP：不拦截 Agent 或 skill 的网络行为；只保证 AgentHub 自身不新增出站（唯一例外是用户显式触发的 `git clone`）。
+- 不存储模型 prompt / 模型 API Key（MCP 凭据只作为 Keychain 引用，见 §5）。
+
+> **除表 A 外，其余均不构成安全保证（not a guarantee）。** 表 B 依赖具体环境/Agent 版本，表 C 只是提示与约定；非目标是明确不提供的保护。
+
+### 审批调用者角色（CallerRole，2026-12-25）
+
+`model.rs` 新增 `CallerRole { Local, Cli, Gui, Mcp, Remote }`（snake_case 序列化）；`is_trusted_local()` 仅 `Local`/`Cli`/`Gui` 为真，`actor_label()` 分别为 `local-user`、`local-user(cli)`、`local-user(gui)`、`mcp-caller`、`remote-caller`。
+
+| 入口 | 传入角色 | 记录 / 展示 |
+|---|---|---|
+| CLI `agenthub operations approve` / `apply` | `Cli` | `approved_by = local-user(cli)`；`ApprovalGrant.callerRole = "cli"`；`operations preview` 显示 `approved by` |
+| Tauri/GUI `operations_approve` / `operations_apply_approved` | `Gui` | `approved_by = local-user(gui)`；`callerRole = "gui"` |
+| 旧的直接 API `approve_operation` / `apply_operation_approved` | `Local` | `approved_by = local-user`；`callerRole = "local"` |
+| `Mcp` / `Remote` | — | 在获取锁、读写状态或访问磁盘之前返回 `Error::Blocked`（不产生任何写入） |
+
+- 返回结构与展示：`ApprovalGrant` 增加 `callerRole`（`caller_role`）；`OperationView` 增加 `approvedBy`（来自既有 `approved_by` 列），`operations preview` 会打印 `approved by` 与 journal。
+- 审计：`operation.approved` 与新增的 `operation.apply` 事件都记录 actor 标签，JSON 中带 `callerRole`、`planHash`（`operation.approved` 还带 `approvedBy`、`expiresAt`）。
+- 诚实的边界：`approved_by` 复用既有 `operations.approved_by` TEXT 列（存标签字符串），**不需要 schema 迁移**；`callerRole` 在 grant 与审计 JSON 中是结构化枚举。角色标签是审计/归属信息，**不是密码学身份**——由调用入口在进程内传入，无法抵御已被完全控制的同用户进程伪造角色。旧 `apply_operation`（CLI `--yes` 快捷流）仍自动签发票据并记 `local-user(yes)` / `local-user(force)`，审计事件为 `operation.auto_approved`。
+- 回归测试：`crates/agenthub-core/tests/v31_operations.rs`（`caller_roles_gate_approval_and_apply_and_are_audited`、`gui_and_local_approval_labels_are_distinct`）；CLI 契约 `crates/agenthub-cli/tests/v31_contract.rs` 断言 `callerRole == "cli"`。
 
 ---
 
@@ -89,6 +162,8 @@
 | 失败补偿 | 逆序 undo 已成功项（`ops.rs:135-166`） |
 | 回滚保护 | 只允许 success/partial；同一操作只能回滚一次；目标被外部修改则拒绝覆盖（`ops.rs:666-679`、`ops.rs:717-760`） |
 
+> 审批链（plan hash → 一次性 token → `CallerRole` 门禁）与撤销/恢复入口见 §0.1 与「撤销与恢复入口」；跨进程 runtime lock 见 §3.8。
+
 ### 3.4 验证平台安全边界（Validation Platform）
 
 | 控制 | 实现 | 说明 |
@@ -135,7 +210,7 @@
 
 ### 3.5 Tauri/前端边界
 
-- 命令层只暴露固定 38 个命令（`src-tauri/src/lib.rs`），全部经过 `AgentHub`，不提供任意 shell/文件读写命令。
+- 命令层只暴露固定 73 个命令（`src-tauri/src/lib.rs`；目录见 `docs/contract/COMMAND-CATALOG.md`，由 `crates/agenthub-core/tests/surface_contract.rs` 生成并校验 1:1 注册），全部经过 `AgentHub`，不提供任意 shell/文件读写命令。
 - Tauri capabilities 仅 `core:default`、`opener:default`、`dialog:default`（`src-tauri/capabilities/default.json`）。
 - CSP：`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'`；无远程脚本。
 - 文件选择用 dialog 插件；打开链接/路径用 opener，目标来自 adapter 的固定官方 URL 或用户选择的路径。
@@ -254,9 +329,21 @@ MCP env 值：
 
 ## 6.5 状态标记（已验证 / 未验证 / 已知限制）
 
-- **已验证**：zip 边界、symlink 逃逸拒绝、原子写、快照/回滚、外部修改检测、Keychain 存储与缺失 blocked、损坏配置拒绝覆盖、MCP env 计划脱敏、JSONL 审计；**静态审计不执行脚本/不联网/凭据脱敏**；**人工证据语义与健康状态机**（安全优先、旧版本失效）；core 82/CLI 16/前端 38（Rust 98）测试、真实 Mac validator/adapter/adopt 验收。
+- **已验证**：zip 边界、symlink 逃逸拒绝、原子写、快照/回滚、外部修改检测、Keychain 存储与缺失 blocked、损坏配置拒绝覆盖、MCP env 计划脱敏、JSONL 审计；**静态审计不执行脚本/不联网/凭据脱敏**；**人工证据语义与健康状态机**（安全优先、旧版本失效）；Rust 29 套件 255 项 / 前端 16 文件 100 项测试（2026-12-25）、真实 Mac validator/adapter/adopt 验收。
 - **未验证**：真实 Keychain 正向写入、真实 MCP 配置写入、GUI 自动化注入测试、并发/中断/磁盘满、非 macOS、签名/公证（DMG 已产出）；静态审计未做 fuzz/对抗样本全量评估。
-- **已知限制**：headers 明文、secret argv、快照/备份含凭据、应用未沙箱/未签名、备份恢复未实现、签名/公证未验证；静态审计是启发式、人工证据为用户输入；见 §6/§7。
+- **已知限制**：目标 Agent 配置文件中的 env/headers 为明文（协议所需）、`security -i` 特殊字符回退 argv、快照/备份含凭据且不加密、应用未沙箱/未签名、签名/公证未验证；静态审计是启发式、人工证据为用户输入；见 §0.1/§6/§7。
+- **守卫/回归入口（2026-12-25 增补）**：`crates/agenthub-core/tests/surface_contract.rs`（core 无 Tauri/HTTP 依赖、Tauri 命令定义与 `generate_handler!` 1:1、命令体为薄 `state.run*` 包装、`operations_approve` / `operations_apply_approved` 传 `CallerRole::Gui`、`docs/contract/COMMAND-CATALOG.md` 生成式比对）；审批角色回归 `crates/agenthub-core/tests/v31_operations.rs` 与 `crates/agenthub-cli/tests/v31_contract.rs`。2026-12-25 验证：`./scripts/cargo.sh test -p agenthub-core -p agenthub-cli` 29 套件 255 通过 0 失败；`./scripts/cargo.sh check -p agenthub`、`pnpm typecheck`、`pnpm test`（16 文件 100 项）通过。
+
+## 撤销与恢复入口（2026-12-25）
+
+| 入口 | 覆盖什么 | 限制 |
+|---|---|---|
+| 回滚：Tauri `operations_rollback` / CLI `skills rollback`（`last` 或 `<operation-id>`；service `rollback_operation`） | 逆序恢复该 operation 的快照（目录/文件/symlink/absent），并恢复 DB 安装记录 | 仅 `success`/`partial` 可回滚；同一操作只能回滚一次；skill 目录目标被外部修改则拒绝覆盖；`rollback`/`backup`/`import`/`scan` 类不可回滚 |
+| CLI `operations recover <op>` / Tauri `operations_recover`（service `recover_operation`） | 按 `operation_steps` journal 逆序续作/补偿（`ops.rs::Executor::recover`）：当前 hash 等于 `before_hash` 记 noop，等于 `after_hash` 时恢复快照 | 只处理 `failed`/`partial`/`needs_manual_recovery`/`running`；目标被外部改动（hash 既不等于 before 也不等于 after）时保留现状并报 `needs_manual_recovery`（CLI 退出码 5），不自动覆盖 |
+| CLI `backup restore <id>` / Tauri `backups_restore`（service `restore_backup`） | 校验备份 id/manifest/SHA-256 → 只读 `integrity_check` → 自动 safety backup → 原子替换 DB → 失败回滚 safety 副本 | 只恢复元数据库；不含 library 内容文件、Keychain secret、Agent 原生配置（见 §3.7）；恢复窗口内进程被 kill 可能需手工恢复 |
+| MCP secret 删除 / 轮换（Tauri/service `mcp_delete_secret` / `mcp_set_secret`） | 只影响 Keychain 引用（`com.agenthub.mcp` 的 account）；后续分发重建条目时使用新值或缺失状态 | **不会**回收已写入目标 Agent 配置文件的明文 env/header 值；已分发出去的副本需在 Agent 侧重新分发/手动清理。CLI 无对应 secret 命令 |
+| 审批撤销 | —（没有显式入口） | 审批一次性 + 15 分钟 TTL；没有「撤销未过期审批」的命令/API，计划变更或过期后需重新审批。MCP 端点不暴露 approve/apply（`agenthub_request_change` 只规划不执行），`Mcp`/`Remote` 角色默认拒绝 |
+| 全局撤销 | —（没有） | 没有全局「一键撤销所有分发」；没有遥测/云侧撤销（本产品无云端） |
 
 ## 7. 安全验收清单
 

@@ -1,0 +1,135 @@
+# 命令面目录（自动生成）
+
+> 由 `crates/agenthub-core/tests/surface_contract.rs` 生成并校验；不要手改。
+> 重新生成：`UPDATE_CONTRACT_CATALOG=1 ./scripts/cargo.sh test -p agenthub-core --test surface_contract`
+
+## Tauri 命令（`src-tauri/src/lib.rs`，73 个）
+
+- `app_bootstrap`
+- `app_dashboard`
+- `app_settings`
+- `app_update_settings`
+- `app_mark_initialized`
+- `app_doctor`
+- `app_project_roots`
+- `app_set_project_roots`
+- `agents_list`
+- `agents_update_paths`
+- `app_scan`
+- `app_check_changes`
+- `skills_list`
+- `skills_get`
+- `skills_import`
+- `skills_import_scan`
+- `skills_plan_install`
+- `skills_plan_uninstall`
+- `operations_apply`
+- `operations_rollback`
+- `operations_list`
+- `operations_get`
+- `operations_preview`
+- `operations_approve`
+- `operations_apply_approved`
+- `operations_recover`
+- `agents_inspect`
+- `app_integrity`
+- `snapshots_list`
+- `backups_create`
+- `backups_list`
+- `backups_restore`
+- `mcp_list`
+- `mcp_discover`
+- `mcp_upsert`
+- `mcp_import`
+- `mcp_plan_distribute`
+- `mcp_plan_remove`
+- `mcp_secret_states`
+- `mcp_set_secret`
+- `mcp_delete_secret`
+- `skills_audit`
+- `skills_dependencies`
+- `skills_audit_history`
+- `skills_preview_update`
+- `skills_health`
+- `health_overview`
+- `validations_list`
+- `validations_record`
+- `agent_health`
+- `handoff_list`
+- `handoff_read`
+- `handoff_write`
+- `plugins_sync`
+- `profiles_list`
+- `profiles_upsert`
+- `profiles_delete`
+- `profiles_plan_apply`
+- `stack_list`
+- `stack_get`
+- `stack_upsert_item`
+- `stack_confirm_item`
+- `stack_merge_items`
+- `stack_unmerge_item`
+- `stack_delete_item`
+- `stack_refresh_detections`
+- `subscription_upsert`
+- `subscription_delete`
+- `spending_overview`
+- `optimizer_report`
+- `optimizer_settings`
+- `optimizer_update_settings`
+- `optimizer_simulate`
+
+## CLI 命令（`crates/agenthub-cli/src/main.rs`，52 个）
+
+- `agenthub doctor`
+- `agenthub diagnostics`
+- `agenthub agents list`
+- `agenthub agents inspect`
+- `agenthub skills list`
+- `agenthub skills scan`
+- `agenthub skills import`
+- `agenthub skills install`
+- `agenthub skills uninstall`
+- `agenthub skills sync`
+- `agenthub skills rollback`
+- `agenthub skills audit`
+- `agenthub skills deps`
+- `agenthub skills impact`
+- `agenthub skills validate`
+- `agenthub skills adopt`
+- `agenthub mcp list`
+- `agenthub mcp discover`
+- `agenthub mcp distribute`
+- `agenthub mcp serve`
+- `agenthub operations list`
+- `agenthub operations preview`
+- `agenthub operations approve`
+- `agenthub operations apply`
+- `agenthub operations recover`
+- `agenthub profiles list`
+- `agenthub health`
+- `agenthub backup create`
+- `agenthub backup restore`
+- `agenthub backups list`
+- `agenthub stack list`
+- `agenthub stack show`
+- `agenthub stack add`
+- `agenthub stack edit`
+- `agenthub stack confirm`
+- `agenthub stack merge`
+- `agenthub stack delete`
+- `agenthub sub add`
+- `agenthub sub edit`
+- `agenthub sub delete`
+- `agenthub cost report`
+- `agenthub cost simulate`
+- `agenthub cost settings`
+- `agenthub cost set`
+- `agenthub collab bootstrap`
+- `agenthub collab register-mcp`
+- `agenthub handoff list`
+- `agenthub handoff show`
+- `agenthub handoff new`
+- `agenthub projects list`
+- `agenthub projects add`
+- `agenthub projects remove`

@@ -37,7 +37,7 @@ agenthub mcp serve --project /path/to/registered-project
 
 **人工批准链**：Agent 只能拿到 `operationId` + `planHash`；用户用 `agenthub operations preview/approve/apply` 或 GUI 完成审批。审批 token 不经过 MCP。
 
-**引导技能**：`agenthub collab bootstrap --agents codex,zcode --yes` 会把内嵌的 `agenthub` SKILL.md 导入中央库并按事务分发到指定 Agent（`--dry-run` / 无 `--yes` 只打印计划）。技能内容告诉 Agent 何时调用本 MCP、以及“不得直接改别的 Agent 配置 / 不得自行批准”。
+**引导技能**：`agenthub collab bootstrap --agents codex,zcode --yes` 会把内嵌的 `agenthub` 技能导入中央库并按事务分发到指定 Agent（`--dry-run` / 无 `--yes` 只打印计划）。规范源文件位于 `skills/agenthub/`：`SKILL.md`、`references/cli.md`、`references/change-flow.md`（版本 `1.1.0`）；`collab.rs` 构建时用 `include_str!` 嵌入这三个文件（单一来源），`ensure_bootstrap_skill` 在导入前把完整目录（含 `references/`）物化到数据目录。技能内容告诉 Agent 何时调用本 MCP、如何查阅命令速查与审批链，以及“不得直接改别的 Agent 配置 / 不得自行批准”。
 
 **注册自身 MCP 端点**：`agenthub collab register-mcp --agents codex,zcode --yes` 创建/更新一个名为 `agenthub` 的 MCP 定义（command = 当前 CLI 二进制绝对路径，args = `["mcp","serve"]`），并经 `mcp_plan_distribute → apply` 写入目标 Agent 的 MCP 配置；不带 `--yes` / `--dry-run` 时不创建定义、不写配置，退出码 2。
 

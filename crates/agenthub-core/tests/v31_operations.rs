@@ -457,3 +457,101 @@ fn restore_rejects_tampered_or_invalid_backups_without_touching_live_db() {
     assert_eq!(hub.list_skills().expect("skills").len(), 1);
     assert!(hub.db().integrity_check().expect("integrity").ok);
 }
+
+#[test]
+fn caller_roles_gate_approval_and_apply_and_are_audited() {
+    let fixture = Fixture::new();
+    let (hub, capability_id) = imported_alpha(&fixture);
+    let planned = plan(&hub, &capability_id, &["codex"]);
+
+    // Non-local surfaces cannot approve: no state change, no disk write.
+    for role in [CallerRole::Mcp, CallerRole::Remote] {
+        let err = hub
+            .approve_operation_as(role, &planned.operation_id, &planned.plan_hash)
+            .expect_err("non-local approve must be blocked");
+        assert!(matches!(err, Error::Blocked(_)), "unexpected: {err}");
+    }
+    let view = hub.get_operation(&planned.operation_id).expect("view");
+    assert_eq!(view.approval_state, "none");
+    assert!(view.approved_by.is_none());
+    assert!(!target_for(&fixture, "codex", "alpha").exists());
+
+    // CLI approval is recorded with the surface label and structured role.
+    let grant = hub
+        .approve_operation_as(CallerRole::Cli, &planned.operation_id, &planned.plan_hash)
+        .expect("cli approve");
+    assert_eq!(grant.caller_role, CallerRole::Cli);
+    assert_eq!(grant.caller_role.as_str(), "cli");
+    let view = hub.get_operation(&planned.operation_id).expect("view");
+    assert_eq!(view.approval_state, "approved");
+    assert_eq!(view.approved_by.as_deref(), Some("local-user(cli)"));
+
+    // A non-local caller cannot redeem a valid local approval token.
+    for role in [CallerRole::Mcp, CallerRole::Remote] {
+        let err = hub
+            .apply_operation_approved_as(role, &planned.operation_id, &grant.approval_token, None)
+            .expect_err("non-local apply must be blocked");
+        assert!(matches!(err, Error::Blocked(_)), "unexpected: {err}");
+    }
+    assert!(
+        !target_for(&fixture, "codex", "alpha").exists(),
+        "blocked apply must not write anything"
+    );
+
+    // A trusted local surface (GUI) can redeem the local approval.
+    let result = hub
+        .apply_operation_approved_as(
+            CallerRole::Gui,
+            &planned.operation_id,
+            &grant.approval_token,
+            None,
+        )
+        .expect("gui apply with local approval");
+    assert_eq!(result.status, OperationStatus::Success);
+    assert!(target_for(&fixture, "codex", "alpha").join("SKILL.md").is_file());
+
+    // Approval and apply both appear in the audit trail with their roles.
+    let events = hub.db().list_audit_events(100).expect("audit events");
+    let approved = events
+        .iter()
+        .find(|event| event.event_key == "operation.approved")
+        .expect("operation.approved audit event");
+    assert_eq!(approved.actor, "local-user(cli)");
+    assert!(
+        approved.event_json_redacted.contains("\"callerRole\":\"cli\""),
+        "approval audit must record the role: {}",
+        approved.event_json_redacted
+    );
+    let applied = events
+        .iter()
+        .find(|event| event.event_key == "operation.apply")
+        .expect("operation.apply audit event");
+    assert_eq!(applied.actor, "local-user(gui)");
+    assert!(
+        applied.event_json_redacted.contains("\"callerRole\":\"gui\""),
+        "apply audit must record the role: {}",
+        applied.event_json_redacted
+    );
+}
+
+#[test]
+fn gui_and_local_approval_labels_are_distinct() {
+    let fixture = Fixture::new();
+    let (hub, capability_id) = imported_alpha(&fixture);
+    let planned = plan(&hub, &capability_id, &["codex"]);
+    let grant = hub
+        .approve_operation_as(CallerRole::Gui, &planned.operation_id, &planned.plan_hash)
+        .expect("gui approve");
+    assert_eq!(grant.caller_role, CallerRole::Gui);
+    let view = hub.get_operation(&planned.operation_id).expect("view");
+    assert_eq!(view.approved_by.as_deref(), Some("local-user(gui)"));
+
+    // The legacy bare entry point remains a local-user approval.
+    let other = plan(&hub, &capability_id, &["codex", "workbuddy"]);
+    let local = hub
+        .approve_operation(&other.operation_id, &other.plan_hash)
+        .expect("local approve");
+    assert_eq!(local.caller_role, CallerRole::Local);
+    let local_view = hub.get_operation(&other.operation_id).expect("view");
+    assert_eq!(local_view.approved_by.as_deref(), Some("local-user"));
+}

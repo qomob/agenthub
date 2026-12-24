@@ -2,6 +2,7 @@
 
 > 状态基准：2026-10-20。本文以 `crates/agenthub-core/src`、`src-tauri/src/lib.rs` 的实际代码为准。
 > 标记：**已验证** = 代码实现存在且本次阅读确认；**未验证** = 有代码但有已知缺陷或缺少运行验证；**未实现** = 尚无代码。
+> 2026-12-25 增补：§8.4 变更路由表、§8.5 dispatch 端到端轨迹、Tauri 命令计数（73）、`CallerRole` 审批角色与目录级 `AGENTS.md`；命令目录见 [contract/COMMAND-CATALOG.md](contract/COMMAND-CATALOG.md)。
 
 ---
 
@@ -17,7 +18,7 @@ AgentHub 是「本地 Agent 能力控制中心（Capability Control Center）」
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
 │ 表现层                                                               │
-│  Vue 3 UI (src/**，11 路由/12 视图)  Tauri 命令层 (48 个命令)         │
+│  Vue 3 UI (src/**，11 路由/12 视图)  Tauri 命令层 (73 个命令)         │
 │  CLI (crates/agenthub-cli，已实现，薄前端；health/audit/deps/...)     │
 └───────────────────────────────┬──────────────────────────────────────┘
                                 │ 同一入口：AgentHub 服务
@@ -57,7 +58,7 @@ AgentHub 是「本地 Agent 能力控制中心（Capability Control Center）」
 
 | 层 | 文件 | 职责 | 不做什么 |
 |---|---|---|---|
-| 命令层 | `src-tauri/src/lib.rs` | 48 个 `#[tauri::command]`；管理 `AppState`；把错误转成 `String` | 不含业务规则 |
+| 命令层 | `src-tauri/src/lib.rs` | 73 个 `#[tauri::command]`（目录见 `docs/contract/COMMAND-CATALOG.md`）；管理 `AppState`；新命令走 `ApiResult` 信封 | 不含业务规则 |
 | 外观/服务 | `service.rs` | 唯一业务入口；读设置、拼计划、调 Executor、组装 View；`import_scan_skills` 批量采纳 | 不直接写 Agent 配置（MCP 例外见 §7） |
 | 事务执行 | `ops.rs` | preflight → snapshot → apply → verify → record；失败补偿；rollback | 不解析 SKILL.md |
 | MCP | `mcp.rs` | MCP 定义 CRUD、发现、计划、格式 codec、Keychain、配置写回 | 不管理 Skill |
@@ -485,6 +486,41 @@ MCP 的格式扩展点集中在 `mcp.rs`：
 ### 8.3 新能力类型（plugin 安装等）
 
 当前 `CapabilityKind` 有 `plugin`，但只做只读发现；`plan_install` 明确拒绝非 skill（`service.rs:891-893`）。要支持插件分发，需要新增 install_kind、执行器分支、adapter 写入协议与回滚策略——属于架构级扩展，不建议在 MVP 内做。
+
+### 8.4 变更路由表（Where does X go?，2026-12-25）
+
+先看目录级规则：`crates/agenthub-core/src/AGENTS.md`、`crates/agenthub-core/src/adapters/AGENTS.md`、`crates/agenthub-cli/AGENTS.md`、`src-tauri/AGENTS.md`。命令全集由 `surface_contract` 测试生成在 [contract/COMMAND-CATALOG.md](contract/COMMAND-CATALOG.md)。
+
+| 你要改什么 | 去哪里 | 必须同步 |
+|---|---|---|
+| 新/改 Agent 适配器（路径、检测、能力） | `adapters/builtin.rs` 或 `adapters/declarative.rs` → `all_adapters()` | `docs/ADAPTER-SPEC.md` 矩阵、`docs/AGENT-COMPATIBILITY.md` 证据、`tests/adapters_catalog.rs` / `adapters_extended.rs` |
+| 新 MCP 配置格式 / codec | `mcp.rs`：`SUPPORTED_FORMATS`、`read_entries`、`write_entries` | `tests/mcp.rs`、计划的 `target_format` 分支、`docs/DATA-MODEL.md` |
+| 事务 / 快照 / 回滚 / preflight | `ops.rs`：`Executor::{apply, preflight, apply_item, snapshot_target, verify, undo_item, rollback, recover}`、`plan_digest` | `tests/v31_operations.rs`、`tests/lifecycle.rs`、`tests/conflict.rs`；入口仍经 `service.rs` + `runtime::acquire` |
+| 审批 / apply 入口、角色、token | `service.rs::{approve_operation_as, apply_operation_approved_as}`、`model.rs::{CallerRole, ApprovalGrant, OperationView}` | CLI 传 `CallerRole::Cli`、Tauri 传 `CallerRole::Gui`；`tests/v31_operations.rs`、`crates/agenthub-cli/tests/v31_contract.rs`；`docs/SECURITY.md` |
+| 新 CLI 命令 | `crates/agenthub-cli/src/main.rs`：`enum Commands` + 子命令 enum + dispatch + `cmd_*` | `docs/CLI.md`、`crates/agenthub-cli/tests/*`、重生成命令目录（`UPDATE_CONTRACT_CATALOG=1 ./scripts/cargo.sh test -p agenthub-core --test surface_contract`） |
+| 新 Tauri 命令 | `src-tauri/src/lib.rs`：`#[tauri::command]` + `tauri::generate_handler![...]` | `src/lib/api.ts`、`src/lib/types.ts`、命令目录、`surface_contract` 测试（1:1 + 薄封装检查） |
+| 新错误 / API 契约 | `error.rs` 变体、`contract.rs` 的 `ErrorCode` / `ApiResult<T>` | `ErrorCode::from(&Error)` 映射、`exit_code`、`docs/CLI.md`、v3.1 契约测试 |
+| 持久化 schema 变更 | `db.rs`：新增 `SCHEMA_V6` + `migrate()` 分支 + 行结构 / `*_COLUMNS` | `docs/DATA-MODEL.md`、迁移备份测试（`tests/v31_operations.rs`）；只加不改既有列 |
+| 跨进程互斥 / 锁 | `runtime.rs`（`acquire(kind)`）、`ops.rs::acquire_lock` | `tests/runtime_lock.rs`；任何新修改类入口先拿 runtime lock，只读路径禁止加锁 |
+| 验证规则（审计/依赖/影响/健康） | `audit.rs` / `deps.rs` / `impact.rs` / `validation.rs` / `agent_health.rs` | `docs/VALIDATION.md`、对应单测；保持只读/确定性/不执行脚本/不联网 |
+| 协作 MCP 工具 / handoff | `collab.rs`（`tool_definitions` + `dispatch_tool`） | `docs/COLLAB.md`、`tests/collab.rs`、`tests/collab_cli.rs`；「只计划不审批、不写 Agent 目录」不可破 |
+| 安全边界 / 脱敏 | `util.rs`（路径/原子写）、`redact.rs`（诊断导入导出脱敏）、`skill.rs`（zip/git 边界） | `docs/SECURITY.md` §0.1 控制分级、`tests/safety_fixes.rs`、`tests/security_zip.rs` |
+| 内置 agenthub skill / MCP 引导 | `skills/agenthub/{SKILL.md, references/*}`（`collab.rs` 用 `include_str!` 嵌入） | `ensure_bootstrap_skill`、`tests/collab.rs`、`docs/COLLAB.md` |
+
+### 8.5 一条 dispatch 的端到端轨迹（plan → approve → apply）
+
+以 `agenthub operations`（CLI）或 GUI 的计划安装为例，同一条路径：
+
+1. **规划**：`plan_install`（`service.rs`）逐目标解析 adapter root / 当前 hash / 决策 `create|replace|noop|conflict|blocked` → `persist_plan` 写 `operations.plan`、`plan_hash = ops::plan_digest(...)`（只覆盖语义字段：target/action/strategy/hashes/ids/payload）、`approval_expires_at`；`approval_state = "none"`。
+2. **审批**：`agenthub operations approve <id> --plan-hash <hash>`（→ `approve_operation_as(CallerRole::Cli, …)`）或 GUI `operations_approve`（→ `CallerRole::Gui`）。校验状态为 `planned`、`expected_plan_hash` 等于持久化 hash 且等于重新计算的 `plan_digest`；生成一次性 token，只存 SHA-256，TTL 15 分钟，`approved_by = local-user(cli|gui)`，写 `operation.approved` 审计事件（带 `callerRole`）。`CallerRole::Mcp` / `Remote` 不进入任何读写，直接 `Error::Blocked`。
+3. **执行**：`operations apply <id> --token <otp>` / GUI `operations_apply_approved` → `apply_operation_approved_as(role, …)`：持有 `write_lock` + `runtime::acquire`；校验状态 ∈ {planned, running}、plan_hash、token 常量时间比较、TTL；置 `running` 后调 `Executor::apply(plan, force)`。
+4. **`Executor::apply`（`ops.rs`）**：
+   - `preflight`：对所有 item 做静态校验（绝对路径、冲突、外部修改），任一失败则**零写入**返回；
+   - `acquire_lock(<library_root>/.agenthub.lock)`（跨进程快速失败式互斥）→ 写 `operation.start` JSONL → 建快照目录；
+   - 每个 item：`insert_operation_step(applying)` → `apply_item`（`snapshot_target` → 原子写/复制/链接 → `verify`：存在、`SKILL.md` 可读、内容 hash、symlink 指向库内；MCP 为回读条目 hash）→ `finish_operation_step(applied|skipped|failed, error_code)`；
+   - 任一 item 失败：对已成功 item 逆序 `undo_item(previous, false)`（只撤销仍匹配本次写入的目标）；无法自动撤销 → `NeedsManualRecovery`，保留外部修改；
+   - 全部完成：`update_operation_status(success|partial)` + `operation.finish` JSONL（只记 id/kind/status/items，不记 secret/正文）。
+5. **审计与恢复**：`audit_events` 记录 `operation.approved`（actor=`local-user(cli|gui)`）与证据类事件；`operations preview` 读 `OperationView`（含 `planHash`、`approvalState`、`approvedBy`、`steps`）；`operations recover`（`ops::recover`）按 journal 续作/补偿；`rollback_operation` → `Executor::rollback` 建 `kind=rollback` 新操作、逆序恢复快照、拒绝覆盖回滚后被外部改过的目标。
 
 ---
 

@@ -294,7 +294,7 @@ fn operations_approve(
     operation_id: String,
     plan_hash: String,
 ) -> ApiResult<ApprovalGrant> {
-    state.run_api(|hub| hub.approve_operation(&operation_id, &plan_hash))
+    state.run_api(|hub| hub.approve_operation_as(CallerRole::Gui, &operation_id, &plan_hash))
 }
 
 /// Apply an approved operation. The bearer token is only passed through; the
@@ -307,7 +307,8 @@ fn operations_apply_approved(
     idempotency_key: Option<String>,
 ) -> ApiResult<OperationResult> {
     state.run_api(|hub| {
-        hub.apply_operation_approved(
+        hub.apply_operation_approved_as(
+            CallerRole::Gui,
             &operation_id,
             &approval_token,
             idempotency_key.as_deref(),

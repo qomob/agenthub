@@ -1766,6 +1766,7 @@ impl AgentHub {
             expires_at: row.approval_expires_at.clone(),
             approval_state,
             approved_at: row.approved_at.clone(),
+            approved_by: row.approved_by.clone(),
             recovery_state: row.recovery_state.clone(),
             steps,
             plan,
@@ -1788,6 +1789,24 @@ impl AgentHub {
         operation_id: &str,
         expected_plan_hash: &str,
     ) -> Result<ApprovalGrant> {
+        self.approve_operation_as(CallerRole::Local, operation_id, expected_plan_hash)
+    }
+
+    /// Issue an approval token as a specific caller surface. Only local
+    /// trusted surfaces (`Local` / `Cli` / `Gui`) may approve; `Mcp` and
+    /// `Remote` callers are refused before any state is touched.
+    pub fn approve_operation_as(
+        &self,
+        caller: CallerRole,
+        operation_id: &str,
+        expected_plan_hash: &str,
+    ) -> Result<ApprovalGrant> {
+        if !caller.is_trusted_local() {
+            return Err(Error::blocked(format!(
+                "caller role '{}' cannot approve operations; approval requires a local trusted surface (cli/gui)",
+                caller.as_str()
+            )));
+        }
         let _guard = self.write_lock.lock().map_err(|_| Error::msg("lock poisoned"))?;
         let row = self
             .db
@@ -1817,20 +1836,23 @@ impl AgentHub {
         let token = crate::ops::new_approval_token();
         let token_hash = crate::ops::approval_token_hash(&token);
         let approved_at = util::now();
+        let approved_by = caller.actor_label();
         self.db.set_operation_approval(
             operation_id,
             &token_hash,
-            "local-user",
+            approved_by,
             &approved_at,
             &expires_at,
         )?;
         self.db.insert_audit_event(
-            "local-user",
+            approved_by,
             "operation.approved",
             Some(operation_id),
             &serde_json::json!({
                 "planHash": stored_hash,
                 "expiresAt": expires_at,
+                "callerRole": caller.as_str(),
+                "approvedBy": approved_by,
             }),
         )?;
         Ok(ApprovalGrant {
@@ -1839,6 +1861,7 @@ impl AgentHub {
             approval_token: token,
             approved_at,
             expires_at,
+            caller_role: caller,
         })
     }
 
@@ -1850,14 +1873,38 @@ impl AgentHub {
         approval_token: &str,
         idempotency_key: Option<&str>,
     ) -> Result<OperationResult> {
+        self.apply_operation_approved_as(
+            CallerRole::Local,
+            operation_id,
+            approval_token,
+            idempotency_key,
+        )
+    }
+
+    /// Apply an approved operation as a specific caller surface. Non-local
+    /// roles are refused before any lock, state read or write happens.
+    pub fn apply_operation_approved_as(
+        &self,
+        caller: CallerRole,
+        operation_id: &str,
+        approval_token: &str,
+        idempotency_key: Option<&str>,
+    ) -> Result<OperationResult> {
+        if !caller.is_trusted_local() {
+            return Err(Error::blocked(format!(
+                "caller role '{}' cannot apply operations; apply requires a local trusted surface (cli/gui)",
+                caller.as_str()
+            )));
+        }
         let _guard = self.write_lock.lock().map_err(|_| Error::msg("lock poisoned"))?;
         let _runtime =
             crate::runtime::acquire(&self.config.data_dir, crate::runtime::RuntimeKind::detect())?;
-        self.apply_operation_approved_locked(operation_id, approval_token, idempotency_key, false)
+        self.apply_operation_approved_locked(caller, operation_id, approval_token, idempotency_key, false)
     }
 
     fn apply_operation_approved_locked(
         &self,
+        caller: CallerRole,
         operation_id: &str,
         approval_token: &str,
         idempotency_key: Option<&str>,
@@ -1927,6 +1974,15 @@ impl AgentHub {
             None,
             idempotency_key,
         )?;
+        self.db.insert_audit_event(
+            caller.actor_label(),
+            "operation.apply",
+            Some(operation_id),
+            &serde_json::json!({
+                "planHash": current_hash,
+                "callerRole": caller.as_str(),
+            }),
+        )?;
         let executor = Executor {
             db: &self.db,
             library: &self.library()?,
@@ -1972,7 +2028,7 @@ impl AgentHub {
             Some(operation_id),
             &serde_json::json!({ "planHash": plan_hash, "force": force }),
         )?;
-        self.apply_operation_approved_locked(operation_id, &token, None, force)
+        self.apply_operation_approved_locked(CallerRole::Local, operation_id, &token, None, force)
     }
 
     pub fn rollback_operation(&self, operation_id: &str) -> Result<OperationResult> {
