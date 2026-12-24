@@ -10,7 +10,7 @@
 | `crates/agenthub-core` | 唯一业务引擎：能力注册表（SQLite）、适配器、事务化分发、验证平台 | 不含 UI / Tauri 代码 |
 | `crates/agenthub-cli` | `agenthub` CLI，薄前端，与 GUI 共用同一个 `AgentHub` 服务 | 不绕过 `service.rs` 直接写 Agent 目录 |
 | `src-tauri/src/lib.rs` | Tauri 命令层（73 个 `#[tauri::command]`，目录见 `docs/contract/COMMAND-CATALOG.md`），只做参数转换 | 不含业务规则 |
-| `src/**` | Vue 3 前端（11 路由 / 12 视图，Pinia + vue-i18n） | 不直接调用 Rust，一律走命令层契约 |
+| `src/**` | Vue 3 前端（14 个页面视图，Pinia + vue-i18n） | 不直接调用 Rust，一律走命令层契约 |
 | `skills/agenthub/` | 仓库自带的 agenthub 协作技能（`SKILL.md` + `references/`），由 `collab.rs` 嵌入 | 不作为第三方 skill 来源或被随意改名 |
 | `docs/**` | PRD / 架构 / 数据模型 / 验证证据，以代码为准维护 | 不写未实现的「已验证」结论 |
 | `skillforge/`、`xskill-are/`、`AgentHub-v3.1/` | 参考资料与历史归档 | 不作为运行时依赖引用 |
@@ -42,8 +42,12 @@ pnpm build                          # vue-tsc + vite build
 ./scripts/cargo.sh test -p agenthub-core --test surface_contract   # 边界/命令面守卫
 UPDATE_CONTRACT_CATALOG=1 ./scripts/cargo.sh test -p agenthub-core --test surface_contract  # 改命令面后重生成目录
 ./scripts/cargo.sh build -p agenthub-cli            # CLI
-./scripts/cargo.sh check -p agenthub                # Tauri 命令层检查
-pnpm tauri build                    # 完整桌面构建
+pnpm sidecar                        # 构建 CLI 并暂存为 Tauri sidecar（src-tauri/binaries/agenthub-cli-<triple>）
+./scripts/cargo.sh check -p agenthub                # Tauri 命令层检查（externalBin 需要先 pnpm sidecar）
+./scripts/cargo.sh clippy --workspace --all-targets -- -D warnings   # 告警即错误（CI 门禁）
+python3 scripts/osv_audit.py        # 依赖漏洞审计（OSV API，CI 门禁）
+python3 scripts/gen_licenses.py     # 重新生成 docs/THIRD_PARTY_*.txt
+pnpm tauri build                    # 完整桌面构建（自动 pnpm build && pnpm sidecar）
 ```
 
 > 本机若 `rustc` 解析到 Homebrew 1.87（过旧），用仓库的 `./scripts/cargo.sh`（或 `PATH="$HOME/.cargo/bin:$PATH"`）构建。

@@ -84,7 +84,7 @@ agenthub handoff show <id> --project <dir> [--json]
 
 `handoff new --json` 输出 handoff 字段以及顶层 `similarHandoffs` 数组；人类可读输出会打印类似 `Similar handoff(s) already exist — consider updating one with --id ...` 的提示。
 
-安全：项目必须位于已登记 project roots 内（`authorize_project` 用 canonicalize 防止 `..` 跳出）；写入持 write_lock + runtime lock；JSON 与 Markdown 分别原子写，Markdown 写失败时回滚 JSON（硬崩溃在两次 rename 之间仍可能留下过期 MD，JSON 是权威数据、MD 是派生视图）；不读 Agent 会话日志、不写敏感内容，文档明确提醒不要把密钥写进 handoff。
+安全：项目必须位于已登记 project roots 内（`authorize_project` 用 canonicalize 防止 `..` 跳出）；`.agenthub` 与 `.agenthub/handoffs` 任一级为 symlink 或解析后逃出规范化项目根时返回 `Blocked`，symlink handoff 文件不读不列（`handoff_dir_checked` / `reject_symlinked_handoff_file`，0.6.0）；写入持 write_lock + runtime lock；CLI `handoff new` 在 runtime 忙时做 25×40ms 有界重试；JSON 与 Markdown 分别原子写，Markdown 写失败时回滚 JSON（硬崩溃在两次 rename 之间仍可能留下过期 MD，JSON 是权威数据、MD 是派生视图）；不读 Agent 会话日志、不写敏感内容，文档明确提醒不要把密钥写进 handoff。
 
 **未实现（刻意留白）**：从源 Agent 会话日志自动提取上下文——需要各 Agent 会话格式证据，当前未做；由 Agent 通过 `agenthub_handoff_write` 主动写或人工写。**未实现**：GUI handoff 时间线（Tauri 已有 `handoff_list/read/write` 命令，界面待接）。
 
@@ -113,8 +113,8 @@ agenthub skills validate <skill-or-slug> --agent codex \
 
 ## 4. 测试与验证状态
 
-- `crates/agenthub-core/tests/collab.rs`（18 项）：handoff 创建/更新/列表/渲染/审计、项目授权与路径穿越拒绝、MCP 初始化/tools/list、工具调用与审计、handoff 默认项目、request_change 只规划不写入不审批、bootstrap 幂等与事务部署、跨 Agent 验证 provenance/staleness/健康降级/非法输入拒绝；输入上限、超长消息拒绝且流继续、协议版本协商、Markdown 写失败回滚 JSON、atomic_write 拒绝覆盖目录、runtime lock 短暂时 MCP 工具重试、读工具审计重试；2026-12-25 追加：task-line（topic 继承 / parent 链接 / 自引用与循环拒绝 / 过滤 / 相似提示 / 旧 handoff 文件兼容）与 MCP task-line/过滤/similarHandoffs/非法 limit/缺失 parent 测试。
-- `crates/agenthub-cli/tests/collab_cli.rs`（6 项）：`projects add` + `handoff new/list/show` 进程级契约、`handoff` 任务线/过滤/相似提示进程级契约、`collab bootstrap` 干跑/`--yes`、`collab register-mcp` 定义并分发自身 MCP 端点（含幂等重跑）、`mcp serve` stdio 握手、`skills validate --verifier-agent/--role`。
+- `crates/agenthub-core/tests/collab.rs`（19 项）：handoff 创建/更新/列表/渲染/审计、项目授权与路径穿越拒绝、MCP 初始化/tools/list、工具调用与审计、handoff 默认项目、request_change 只规划不写入不审批、bootstrap 幂等与事务部署、跨 Agent 验证 provenance/staleness/健康降级/非法输入拒绝；输入上限、超长消息拒绝且流继续、协议版本协商、Markdown 写失败回滚 JSON、atomic_write 拒绝覆盖目录、runtime lock 短暂时 MCP 工具重试、读工具审计重试；2026-12-25 追加：task-line（topic 继承 / parent 链接 / 自引用与循环拒绝 / 过滤 / 相似提示 / 旧 handoff 文件兼容）与 MCP task-line/过滤/similarHandoffs/非法 limit/缺失 parent 测试；0.6.0 追加：`.agenthub` / `handoffs` symlink 与 symlink handoff 文件拒绝测试。
+- `crates/agenthub-cli/tests/collab_cli.rs`（7 项）：`projects add` + `handoff new/list/show` 进程级契约、`handoff` 任务线/过滤/相似提示进程级契约、`collab bootstrap` 干跑/`--yes`、`collab register-mcp` 定义并分发自身 MCP 端点（含幂等重跑）、`mcp serve` stdio 握手、`skills validate --verifier-agent/--role`、10 路并发 CLI handoff 重试（0.6.0）。
 - 迁移测试更新：SCHEMA_V5、v5 新列、v4→v5 备份（handoff 新增 task-line 字段是 JSON 文件字段，不涉及 schema 迁移）。
 - **隔离端到端验证脚本**：`./scripts/collab_verify.sh`（17 项 PASS，2026-12-25 追加 task-line/过滤/相似提示检查；历史记录见 [proposals/COLLAB_VERIFY_2026-12-24.md](proposals/COLLAB_VERIFY_2026-12-24.md) 与 [proposals/PRODUCTION_READINESS_COLLAB_2026-12-24.md](proposals/PRODUCTION_READINESS_COLLAB_2026-12-24.md)）——真实 CLI 二进制 + 临时 `AGENTHUB_HOME`/项目，覆盖目录、bootstrap 干跑与部署、register-mcp 自身端点定义与分发、handoff JSON/MD、task-line 继承与 parent 校验、列表过滤/limit/similarHandoffs、MCP stdio 握手与 6 工具、request_change 只规划、人工 approve/apply 闭环、跨 Agent 验证与模拟 verifier 升级后的 stale 降级、6 路并行 MCP handoff 写入、超限消息拒绝。
 - **未验证**：真实 Agent（Codex/DSH/ZCode 等）通过各自 MCP 客户端连接本端点的端到端行为（当前验证由真实 stdio 子进程 + 协议级客户端驱动）；需要在真实主机上按适配器逐一验证后，才能把“支持”写成已验证。

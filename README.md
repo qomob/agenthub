@@ -56,19 +56,26 @@ Skills 和 MCP 配置散落在 `~/.codex`、`~/.trae`、`~/.workbuddy` 等各自
 
 ## 安装
 
-从 [Releases](https://github.com/qomob/agenthub/releases/latest) 下载 `AgentHub_0.5.0_aarch64.dmg`，打开后把 **AgentHub.app** 拖入 `Applications`。
+从 [Releases](https://github.com/qomob/agenthub/releases/latest) 下载 `AgentHub_0.6.0_aarch64.dmg`，打开后把 **AgentHub.app** 拖入 `Applications`。
 
 > 当前构建未做 Apple 签名与公证，首次打开 Gatekeeper 会提示无法验证：在 Finder 中**右键 AgentHub.app → 打开**，或执行 `xattr -cr /Applications/AgentHub.app`。
+
+**应用自带 CLI**：安装后的包内包含 `agenthub-cli`（`/Applications/AgentHub.app/Contents/MacOS/agenthub-cli`），提供 `mcp serve`、`collab bootstrap`、`collab register-mcp`、`handoff`、`projects` 等命令，无需安装 Rust 工具链。可链接到 PATH：
+
+```bash
+ln -s /Applications/AgentHub.app/Contents/MacOS/agenthub-cli ~/bin/agenthub   # 确保 ~/bin 在 PATH 中
+```
 
 校验完整性：
 
 ```bash
-shasum -a 256 AgentHub_0.5.0_aarch64.dmg
+shasum -a 256 AgentHub_0.6.0_aarch64.dmg
 ```
 
 ## CLI 快速上手
 
 ```bash
+# 已安装 DMG 的用户直接使用 ~/bin/agenthub（见上）；从源码构建：
 ./scripts/cargo.sh build -p agenthub-cli
 BIN=./target/debug/agenthub
 
@@ -105,8 +112,10 @@ pnpm install
 ./scripts/cargo.sh test -p agenthub-core -p agenthub-cli   # Rust 测试
 pnpm test                                                   # 前端测试
 source scripts/cargo-env.sh && pnpm tauri dev               # 桌面开发
-source scripts/cargo-env.sh && pnpm tauri build             # 产出 .app 与 .dmg
+source scripts/cargo-env.sh && pnpm tauri build             # 产出 .app 与 .dmg（自动构建并打包 CLI sidecar）
 ```
+
+> 单独执行 `./scripts/cargo.sh check -p agenthub` 前需先运行 `pnpm sidecar`（Tauri 构建脚本会校验 `externalBin`）。
 
 ## 数据与安全
 

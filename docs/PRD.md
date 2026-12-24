@@ -127,7 +127,7 @@ MVP **不面向**团队协作、企业管控、非 macOS 平台。
 | 更新（版本切换） | ✅ | 通过同一 `plan_install(version_id)` 实现，冲突时需 `force` |
 | 卸载 | ✅ | `plan_uninstall` + `Remove` |
 | 并发外部修改检测 | ✅ | `ExternalModification` |
-| 目标路径必须位于白名单根 | ⚠️ | `target_within_roots` 存在但**没有调用方** |
+| 目标路径必须位于白名单根 | ✅（0.6.0） | `AgentHub::validate_plan_targets`（approve/apply 前校验 adapter 安装根 / 自定义 skill 根 / MCP 目标 / 已记录 installation） |
 | UI/CLI | ⛔ | 无 |
 
 **验收标准**：一次向 2 个 Agent 分发，任一失败时两个目标都回到原状；回滚后文件内容 hash 与操作前一致；操作记录可在 Activity 中看到。真实 Mac 已验证 2 Agent copy、更新、回滚、卸载。
@@ -406,6 +406,6 @@ CLI 验收时加 `--home /tmp/agenthub-accept/home`（等价于 `AGENTHUB_HOME`�
 
 ## 9. 已验证 / 未验证 / 已知限制
 
-- **已验证**：真实 Mac 安装/分发/更新/回滚验收；GUI（隔离 home）运行验收；真实 Mac validator 验收；真实 Mac adapter 验收；真实 Mac 批量采纳（396→112/111，55MB）；core 82 + CLI 16 = 98 个 Rust 测试、前端 38 个测试、`pnpm build`、完整 `pnpm tauri build`。
-- **未验证**：签名/公证（DMG 已产出）、GUI 自动化、真实 Keychain 正向写入、真实 MCP 配置写入、并发/中断、Windows/Linux、部分 adapter 路径与 symlink 行为。
-- **已知限制**：静态审计是启发式规则非完备证明；MCP/凭据静态 unknown；封闭 Agent 只能人工证据且证据为用户输入；版本探测依赖 app bundle/CLI；插件只读、不试连 MCP；备份恢复未实现；MCP headers 明文；详见 §8、[VALIDATION.md](VALIDATION.md) 与 [SECURITY.md](SECURITY.md)。
+- **已验证**：真实 Mac 安装/分发/更新/回滚验收（历史）；GUI（隔离 home）运行验收（历史）；2026-12-25：Rust 264 个测试、前端 103 个测试、`pnpm build`、`pnpm tauri build`（debug bundle 含 sidecar CLI）、`collab_verify.sh` 17/17、备份恢复/篡改拒绝、handoff symlink 防护、计划目标白名单、崩溃恢复 staging 清理。
+- **未验证**：签名/公证（DMG 已产出，adhoc 签名）、GUI 自动化、真实 Keychain 正向写入、真实 MCP 配置写入、磁盘满、真实 Agent MCP 客户端端到端、Windows/Linux、部分 adapter 路径与 symlink 行为。
+- **已知限制**：静态审计是启发式规则非完备证明；MCP/凭据静态 unknown；封闭 Agent 只能人工证据且证据为用户输入；版本探测依赖 app bundle/CLI；插件只读、不试连 MCP；未签名/公证；MCP headers 写入目标配置文件时为明文（协议所需）；详见 §8、[VALIDATION.md](VALIDATION.md) 与 [SECURITY.md](SECURITY.md)。

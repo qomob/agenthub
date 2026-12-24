@@ -1041,6 +1041,72 @@ fn handoff_limits_reject_oversized_fields() {
 }
 
 #[test]
+fn handoff_refuses_symlinked_project_directories_and_files() {
+    use std::os::unix::fs::symlink;
+
+    // Case 1: `.agenthub` itself is a symlink pointing outside the project.
+    let fixture = Fixture::with_agents(&[".codex"]);
+    let hub = fixture.hub();
+    register_project(&hub, &fixture.project);
+    let project = fixture.project.to_string_lossy().to_string();
+    let outside = fixture.home.join("outside-one");
+    fs::create_dir_all(&outside).expect("outside");
+    symlink(&outside, fixture.project.join(".agenthub")).expect("symlink .agenthub");
+    let err = hub
+        .handoff_write(&project, handoff_request("symlink .agenthub"))
+        .expect_err("symlinked .agenthub must be rejected");
+    assert!(matches!(err, agenthub_core::Error::Blocked(_)), "{err}");
+    assert_eq!(fs::read_dir(&outside).expect("read outside").count(), 0);
+    assert!(
+        hub.handoff_list(&project).is_err(),
+        "list must refuse a symlinked .agenthub"
+    );
+
+    // Case 2: real `.agenthub`, `handoffs` symlink escapes the project.
+    let fixture = Fixture::with_agents(&[".codex"]);
+    let hub = fixture.hub();
+    register_project(&hub, &fixture.project);
+    let project = fixture.project.to_string_lossy().to_string();
+    fs::create_dir_all(fixture.project.join(".agenthub")).expect(".agenthub");
+    let outside = fixture.home.join("outside-two");
+    fs::create_dir_all(&outside).expect("outside");
+    symlink(&outside, fixture.project.join(".agenthub/handoffs")).expect("symlink handoffs");
+    let err = hub
+        .handoff_write(&project, handoff_request("symlink handoffs"))
+        .expect_err("symlinked handoffs must be rejected");
+    assert!(matches!(err, agenthub_core::Error::Blocked(_)), "{err}");
+    assert_eq!(fs::read_dir(&outside).expect("read outside").count(), 0);
+    assert!(
+        hub.handoff_list(&project).is_err(),
+        "list must refuse symlinked handoffs"
+    );
+
+    // Case 3: a symlinked handoff file inside a real directory is neither read nor listed.
+    let fixture = Fixture::with_agents(&[".codex"]);
+    let hub = fixture.hub();
+    register_project(&hub, &fixture.project);
+    let project = fixture.project.to_string_lossy().to_string();
+    let dir = fixture.project.join(".agenthub/handoffs");
+    fs::create_dir_all(&dir).expect("handoff dir");
+    let outside_file = fixture.home.join("secret.json");
+    fs::write(
+        &outside_file,
+        br#"{"id":"ho-secret","goal":"should not be read"}"#,
+    )
+    .expect("secret");
+    symlink(&outside_file, dir.join("ho-secret.json")).expect("symlink file");
+    assert!(
+        hub.handoff_read(&project, "ho-secret").is_err(),
+        "symlinked handoff file must be refused"
+    );
+    let listed = hub.handoff_list(&project).expect("list");
+    assert!(
+        listed.is_empty(),
+        "symlinked handoff file must not be listed: {listed:?}"
+    );
+}
+
+#[test]
 fn mcp_oversized_message_is_rejected_and_stream_continues() {
     let fixture = Fixture::new();
     let hub = fixture.hub();

@@ -42,7 +42,7 @@ pub struct OptimizerConfig {
     pub renewal_window_days: Option<i64>,
     /// Today's date for renewal arithmetic. `None` = system date. Exposed so
     /// tests can freeze time and keep output deterministic.
-    pub today: Option<chrono::NaiveDate>,
+    pub today: Option<time::Date>,
 }
 
 impl OptimizerConfig {
@@ -54,7 +54,7 @@ impl OptimizerConfig {
     /// replay identically for the same inputs regardless of when or where the
     /// report runs. Callers (the service layer) resolve the business date and
     /// pin it here; a missing date is an explicit input error.
-    fn pinned_today(&self) -> Result<chrono::NaiveDate> {
+    fn pinned_today(&self) -> Result<time::Date> {
         self.today.ok_or_else(|| {
             crate::error::Error::invalid_input(
                 "optimizer config must pin today's date for deterministic replay",
@@ -327,7 +327,7 @@ fn data_gaps(sub: &SubscriptionView) -> Vec<String> {
 fn rule_r1_overlap(
     items: &[StackItemView],
     subscriptions: &[SubscriptionView],
-    today: chrono::NaiveDate,
+    today: time::Date,
 ) -> Vec<Recommendation> {
     let mut out = Vec::new();
     // Group distinct unmerged items by overlap_group. The engine performs no
@@ -411,7 +411,7 @@ fn rule_r1_overlap(
                 },
                 Evidence {
                     kind: "rule_param".to_string(),
-                    description: format!("group reviewed as of {}", today.to_string()),
+                    description: format!("group reviewed as of {}", today),
                     source_ref: "optimizer.r1".to_string(),
                 },
             ],
@@ -466,8 +466,8 @@ fn rule_r2_high_cost(
         out.push(Recommendation {
             recommendation_id: deterministic_id(
                 "R2_HIGH_COST",
-                &[sub.stack_item_id.clone()],
-                &[sub.id.clone()],
+                std::slice::from_ref(&sub.stack_item_id),
+                std::slice::from_ref(&sub.id),
                 &format!("{currency}:{threshold}"),
             ),
             recommendation_type: "R2_HIGH_COST".to_string(),
@@ -525,12 +525,11 @@ fn rule_r3_renewals(
 ) -> Result<Vec<Recommendation>> {
     let today = config.pinned_today()?;
     let window = config.renewal_window();
-    let window_end = today
-        .checked_add_signed(chrono::Duration::days(window))
+    let window_end = crate::util::add_days(today, window)
         .expect("renewal window within date range");
 
-    let mut upcoming: Vec<(chrono::NaiveDate, &SubscriptionView)> = Vec::new();
-    let mut stale: Vec<(chrono::NaiveDate, &SubscriptionView)> = Vec::new();
+    let mut upcoming: Vec<(time::Date, &SubscriptionView)> = Vec::new();
+    let mut stale: Vec<(time::Date, &SubscriptionView)> = Vec::new();
     for sub in subscriptions {
         if sub.status != "active" {
             continue;
@@ -538,7 +537,7 @@ fn rule_r3_renewals(
         if let Some(date) = sub
             .renews_on
             .as_deref()
-            .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+            .and_then(crate::util::parse_iso_date)
         {
             if date >= today && date <= window_end {
                 upcoming.push((date, sub));
@@ -565,8 +564,8 @@ fn rule_r3_renewals(
                     "{} · {} · renews {} (in {} day(s))",
                     s.product_name,
                     s.currency.clone().unwrap_or_else(|| "unknown".into()),
-                    d.to_string(),
-                    (*d - today).num_days()
+                    d,
+                    (*d - today).whole_days()
                 )
             })
             .collect();
@@ -615,7 +614,7 @@ fn rule_r3_renewals(
                 format!(
                     "{} · renewal date {} already passed but status is still active",
                     s.product_name,
-                    d.to_string()
+                    d
                 )
             })
             .collect();
@@ -660,7 +659,7 @@ fn rule_r3_renewals(
 fn rule_r5_data_gaps(
     items: &[StackItemView],
     subscriptions: &[SubscriptionView],
-    today: chrono::NaiveDate,
+    today: time::Date,
 ) -> Vec<Recommendation> {
     let name_of = |id: &str| {
         items
@@ -686,7 +685,7 @@ fn rule_r5_data_gaps(
         if let Some(d) = sub
             .renews_on
             .as_deref()
-            .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+            .and_then(crate::util::parse_iso_date)
         {
             if d < today {
                 gaps.push("renewal_date_stale".to_string());
@@ -1201,7 +1200,7 @@ mod tests {
 
     fn config() -> OptimizerConfig {
         OptimizerConfig {
-            today: Some(chrono::NaiveDate::from_ymd_opt(2026, 11, 12).unwrap()),
+            today: Some(time::Date::from_calendar_date(2026, time::Month::November, 12).unwrap()),
             ..Default::default()
         }
     }
@@ -1463,11 +1462,11 @@ mod tests {
     /// the record is excluded from the BEFORE totals but counted in the AFTER
     /// totals — instead of a blanket "excluded" claim that contradicts the
     /// arithmetic.
-
+    ///
     /// Review round 3: the arithmetic gate and the explanation gate are two
     /// functions with the same arms; this invariant keeps them in lockstep
     /// so a record can never be counted while being reported as a gap.
-
+    ///
     /// M2-B review P1-2: the four scenario actions are a frozen JSON contract
     /// shared by the GUI, the CLI and the Tauri layer. Rust's enum-level
     /// `rename_all` does NOT touch variant body fields, so each variant pins
@@ -1691,11 +1690,9 @@ mod tests {
     #[test]
     fn r4_deactivate_item_cancels_all_active_subscriptions() {
         let items = vec![item("a", "Alpha", None)];
-        let subs = vec![
-            sub("s1", "a", "One", "subscription", Some(1000), Some("USD"), Some("monthly"), None),
+        let subs = [sub("s1", "a", "One", "subscription", Some(1000), Some("USD"), Some("monthly"), None),
             sub("s2", "a", "Two", "subscription", Some(2000), Some("CNY"), Some("monthly"), None),
-            sub("s3", "a", "Paused", "subscription", Some(3000), Some("USD"), Some("monthly"), None),
-        ];
+            sub("s3", "a", "Paused", "subscription", Some(3000), Some("USD"), Some("monthly"), None)];
         let mut s3 = subs[2].clone();
         s3.status = "paused".to_string();
         let subs = vec![subs[0].clone(), subs[1].clone(), s3];

@@ -1,6 +1,6 @@
 # AgentHub UI 规格（UI-SPEC）
 
-> 状态基准：2026-10-20 17:32。**以 `src/**` 的真实实现为准**：0.4.0 新增 Skills「中央库 / 扫描发现」Tabs、批量导入中央库与 Dashboard/Agents/Onboarding 入口；此前 /health 页、SkillDetail 健康面板、Agents 版本健康、Dashboard/Skills 健康摘要、Plan 影响摘要均在。当前 11 条路由/12 视图/21 组件，`pnpm build` 与 **8 files / 38 tests** 通过。GUI 已在隔离 home 下完成人工运行验收（截图见 [docs/evidence/](evidence/)），自动化回归待补。
+> 状态基准：2026-10-20 17:32（2026-12-25 更新计数）。**以 `src/**` 的真实实现为准**：0.4.0 新增 Skills「中央库 / 扫描发现」Tabs、批量导入中央库与 Dashboard/Agents/Onboarding 入口；此前 /health 页、SkillDetail 健康面板、Agents 版本健康、Dashboard/Skills 健康摘要、Plan 影响摘要均在。当前 14 个页面视图（`src/pages/`）、`pnpm build` 与 **17 files / 103 tests** 通过。GUI 已在隔离 home 下完成历史人工运行验收（截图见 [docs/evidence/](evidence/)），自动化回归待补。
 > 关联：[PRD.md](PRD.md)、[ARCHITECTURE.md](ARCHITECTURE.md)、[SECURITY.md](SECURITY.md)、[TEST-PLAN.md](TEST-PLAN.md)
 
 ---
@@ -521,7 +521,7 @@ Profiles → 应用 → `profiles_plan_apply`（可能返回多个 plan 合并�
 
 ## 11. 状态标记（已验证 / 未验证 / 已知限制）
 
-- **已验证**：设计 token、i18n、状态映射、API 封装、router/App/12 视图/21 组件、`pnpm build`、**38 个前端测试**；隔离 home GUI 运行验收（Dashboard/健康摘要/onboarding/中文界面/活动历史）；Skills 扫描发现/批量导入 UI 由前端测试覆盖。
+- **已验证**：设计 token、i18n、状态映射、API 封装、14 个页面视图、`pnpm build`、**103 个前端测试**；隔离 home GUI 历史运行验收（Dashboard/健康摘要/onboarding/中文界面/活动历史）；Skills 扫描发现/批量导入 UI 由前端测试覆盖。
 - **未验证**：Tauri 自动化回归、原生文件选择器、真实 Keychain、原生 opener、完整分发→回滚的 GUI 点击流、Health 页的自动化交互。
 - **已知限制**：未做 Playwright/XCUITest；静态审计是启发式、人工证据是用户输入（UI 已提示）；MCP headers 明文提示已在 UI 展示但仍需安全侧修复；详情页未知字段只做结构展示。
 

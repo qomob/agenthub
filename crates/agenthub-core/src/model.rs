@@ -14,17 +14,14 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum Scope {
+    #[default]
     Global,
     Project,
     Custom,
 }
 
-impl Default for Scope {
-    fn default() -> Self {
-        Scope::Global
-    }
-}
 
 impl Scope {
     pub fn as_str(self) -> &'static str {

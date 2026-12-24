@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Frontend typecheck, tests and build
+        run: |
+          pnpm typecheck
+          pnpm test
+          pnpm build
+
+      - name: Rust tests (core + CLI)
+        run: cargo test -p agenthub-core -p agenthub-cli
+
+      - name: Contract surface guard
+        run: cargo test -p agenthub-core --test surface_contract
+
+      - name: Stage CLI sidecar for Tauri build script
+        run: pnpm sidecar
+
+      - name: Clippy (warnings are errors)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Tauri command layer check
+        run: cargo check -p agenthub
+
+      - name: Isolated acceptance scripts
+        run: |
+          ./scripts/v31_acceptance.sh
+          ./scripts/stack_acceptance.sh
+          ./scripts/collab_verify.sh
+
+      - name: Dependency advisory audit (OSV)
+        run: python3 scripts/osv_audit.py

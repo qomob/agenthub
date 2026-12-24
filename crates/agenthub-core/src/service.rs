@@ -641,7 +641,7 @@ impl AgentHub {
         for capability in self.db.list_capabilities("skill")? {
             out.push(self.build_skill(&capability)?);
         }
-        out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        out.sort_by_key(|a| a.name.to_lowercase());
         Ok(out)
     }
 
@@ -1336,7 +1336,7 @@ impl AgentHub {
                 .ok_or_else(|| Error::msg("unknown adapter"))?;
             let detection = adapter.detect(&home);
             let mut item_warnings = Vec::new();
-            let (root, scope) = match self.pick_install_root(&adapter, &agent_row.to_model()) {
+            let (root, scope) = match self.pick_install_root(adapter.as_ref(), &agent_row.to_model()) {
                 Some(root) => root,
                 None => {
                     items.push(self.blocked_item(
@@ -1461,7 +1461,7 @@ impl AgentHub {
                 current_hash: current,
                 desired_hash: Some(version.content_hash.clone()),
                 config_key: None,
-                scope: scope,
+                scope,
                 target_format: None,
                 payload: None,
                 warnings: item_warnings,
@@ -1477,7 +1477,6 @@ impl AgentHub {
 
         // When this is an update, surface version-to-version impact (scripts,
         // network, dependencies, affected deployments) in the plan itself.
-        let mut warnings = warnings;
         let from_version_id = items
             .iter()
             .filter_map(|item| item.previous_installation.as_ref())
@@ -1526,7 +1525,7 @@ impl AgentHub {
 
     fn pick_install_root(
         &self,
-        adapter: &Box<dyn AgentAdapter>,
+        adapter: &dyn AgentAdapter,
         record: &AgentRecord,
     ) -> Option<(PathBuf, Scope)> {
         for custom in &record.custom_skill_roots {
@@ -1779,6 +1778,111 @@ impl AgentHub {
         self.get_operation(operation_id)
     }
 
+    /// Whitelist assertion for every non-blocked plan target.
+    ///
+    /// `ops::preflight` validates path shape and CAS hashes, but a persisted
+    /// plan could still name a path outside the agent roots AgentHub is
+    /// allowed to manage. Before issuing an approval or starting an apply,
+    /// require each target to fall under the selected adapter's install/MCP
+    /// roots, a user-configured custom skill root, or an installation that
+    /// AgentHub already recorded for that agent.
+    fn validate_plan_targets(&self, plan: &OperationPlan) -> Result<()> {
+        if plan.items.is_empty() {
+            return Ok(());
+        }
+        let home = &self.config.home;
+        let project_roots = self.project_roots()?;
+        let agents = self.db.list_agents()?;
+        for item in &plan.items {
+            if item.action == PlanAction::Blocked || item.target_path.is_empty() {
+                continue;
+            }
+            let target = PathBuf::from(&item.target_path);
+            if !target.is_absolute() {
+                return Err(Error::blocked(format!(
+                    "plan target must be an absolute path: {}",
+                    item.target_path
+                )));
+            }
+            let normalized_target = util::normalize(&target);
+            let agent = agents
+                .iter()
+                .find(|row| row.id == item.agent_id || row.key == item.agent_key)
+                .ok_or_else(|| {
+                    Error::blocked(format!(
+                        "plan item for {} references unknown agent '{}'",
+                        item.capability_name, item.agent_key
+                    ))
+                })?;
+            let adapter = find_adapter(&agent.adapter_id)
+                .or_else(|| find_adapter(&agent.key))
+                .ok_or_else(|| {
+                    Error::blocked(format!("unknown adapter for agent '{}'", agent.key))
+                })?;
+            let record = agent.to_model();
+            let mut allowed: Vec<PathBuf> = Vec::new();
+            match item.install_kind.as_str() {
+                "skill_dir" => {
+                    allowed.extend(adapter.install_roots(home));
+                    for root in &record.custom_skill_roots {
+                        allowed.push(PathBuf::from(root));
+                    }
+                    if matches!(item.action, PlanAction::Remove | PlanAction::Noop)
+                        && self
+                            .db
+                            .find_installation(&item.agent_id, &item.target_path)?
+                            .is_some()
+                    {
+                        // Removing (or adopting) an installation AgentHub itself recorded.
+                        allowed.push(normalized_target.clone());
+                    }
+                }
+                "mcp_config" => {
+                    for spec in adapter.resolved_mcp_targets(home) {
+                        allowed.push(spec.path);
+                    }
+                    for project in &project_roots {
+                        for spec in adapter.project_mcp_target_specs(project) {
+                            allowed.push(spec.path);
+                        }
+                    }
+                    if matches!(item.action, PlanAction::Remove | PlanAction::Replace)
+                        && item
+                            .config_key
+                            .as_deref()
+                            .map(|key| {
+                                self.db
+                                    .find_mcp_installation(&item.agent_id, &item.target_path, key)
+                                    .map(|row| row.is_some())
+                            })
+                            .transpose()?
+                            .unwrap_or(false)
+                    {
+                        allowed.push(normalized_target.clone());
+                    }
+                }
+                other => {
+                    return Err(Error::blocked(format!(
+                        "unsupported plan item kind '{other}'"
+                    )));
+                }
+            }
+            let within = allowed.iter().any(|root| {
+                let root = util::normalize(root);
+                normalized_target == root
+                    || (item.install_kind == "skill_dir"
+                        && normalized_target.starts_with(&root))
+            });
+            if !within {
+                return Err(Error::blocked(format!(
+                    "refusing plan target outside the agent's allowed roots: {}",
+                    item.target_path
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Issue a one-time approval token bound to `expected_plan_hash`.
     ///
     /// The token itself is returned to the caller exactly once; the database
@@ -1832,6 +1936,7 @@ impl AgentHub {
                 "plan hash changed; re-preview the operation and approve again".to_string(),
             ));
         }
+        self.validate_plan_targets(&plan)?;
         let expires_at = approval_expiry_from_now(APPROVAL_TTL_MINUTES);
         let token = crate::ops::new_approval_token();
         let token_hash = crate::ops::approval_token_hash(&token);
@@ -1950,6 +2055,7 @@ impl AgentHub {
                 "plan content changed since it was persisted; re-preview required".to_string(),
             ));
         }
+        self.validate_plan_targets(&plan)?;
         let stored_token_hash = row.approval_token_hash.as_deref().unwrap_or("");
         if stored_token_hash.is_empty() {
             return Err(Error::conflict(
@@ -2286,7 +2392,7 @@ impl AgentHub {
                 severity: "warning".to_string(),
                 kind: "drift".to_string(),
                 title: format!("{} was modified outside AgentHub", installation.agent_name),
-                detail: format!("{}", installation.target_path),
+                detail: installation.target_path.to_string(),
                 agent_key: Some(installation.agent_key.clone()),
                 capability_id: Some(installation.capability_id.clone()),
             });
@@ -3198,7 +3304,7 @@ impl AgentHub {
                 }
             }
         }
-        capabilities.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        capabilities.sort_by_key(|a| a.name.to_lowercase());
         Ok(HealthOverview {
             summary,
             capabilities,
@@ -3758,7 +3864,7 @@ impl AgentHub {
         self.optimizer_report_with_config(optimizer::OptimizerConfig {
             cost_thresholds_minor: settings.cost_thresholds_minor,
             renewal_window_days: settings.renewal_window_days,
-            today: Some(chrono::Local::now().date_naive()),
+            today: Some(crate::util::today_local()),
         })
     }
 
@@ -3867,13 +3973,14 @@ impl AgentHub {
             ));
         }
         let subscriptions = self.db.list_subscriptions()?;
-        let today = chrono::Local::now().date_naive();
-        let window_end = today
-            .checked_add_signed(chrono::Duration::days(upcoming_window_days))
+        let today = crate::util::today_local();
+        let window_end = crate::util::add_days(today, upcoming_window_days)
             .ok_or_else(|| Error::invalid_input("renewal window overflows the date range"))?;
 
-        let mut counts = SubscriptionCounts::default();
-        counts.total = subscriptions.len() as i64;
+        let mut counts = SubscriptionCounts {
+            total: subscriptions.len() as i64,
+            ..Default::default()
+        };
         let mut by_currency: std::collections::BTreeMap<String, Vec<(money::CostLine, bool)>> =
             std::collections::BTreeMap::new();
         let mut upcoming = Vec::new();
@@ -3898,7 +4005,7 @@ impl AgentHub {
             // Renewal classification over active subscriptions.
             match view.renews_on.as_deref() {
                 Some(date) => {
-                    let parsed = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok();
+                    let parsed = crate::util::parse_iso_date(date);
                     match parsed {
                         Some(d) if d >= today && d <= window_end => {
                             upcoming.push(view.clone());
@@ -4009,6 +4116,7 @@ impl AgentHub {
     /// 2. otherwise attach to the oldest unconfirmed, unmerged, detected-source
     ///    item;
     /// 3. otherwise create a new unconfirmed `source=detected` item.
+    ///
     /// Detection states are re-derived for every item afterwards (rules A/B/C).
     pub fn stack_refresh_detections(&self) -> Result<StackRefreshReport> {
         let now = util::now();
@@ -4418,11 +4526,11 @@ impl AgentHub {
         }
         for (field, date) in [("started_on", &request.started_on), ("renews_on", &request.renews_on)] {
             if let Some(value) = date {
-                chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|_| {
-                    Error::invalid_input(format!(
+                if crate::util::parse_iso_date(value).is_none() {
+                    return Err(Error::invalid_input(format!(
                         "{field} must be an ISO date (YYYY-MM-DD), got {value:?}"
-                    ))
-                })?;
+                    )));
+                }
             }
         }
         // G2 input guard: the amount's own annual equivalent must be
@@ -4580,7 +4688,7 @@ fn derive_detection_state(statuses: Option<&[&str]>) -> String {
     {
         return crate::model::DETECTION_STATE_INSTALLED.to_string();
     }
-    if statuses.iter().any(|s| *s == "not_installed") {
+    if statuses.contains(&"not_installed") {
         return crate::model::DETECTION_STATE_NOT_INSTALLED.to_string();
     }
     crate::model::DETECTION_STATE_UNKNOWN.to_string()

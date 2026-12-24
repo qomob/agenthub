@@ -102,7 +102,6 @@ impl From<&Error> for ErrorCode {
             Error::Io(_) => ErrorCode::Internal,
             Error::Database(_) => ErrorCode::Internal,
             Error::Json(_) => ErrorCode::InvalidInput,
-            Error::Yaml(_) => ErrorCode::InvalidInput,
             Error::Toml(_) => ErrorCode::InvalidInput,
             Error::Zip(_) => ErrorCode::InvalidSkill,
             Error::InvalidSkill(_) => ErrorCode::InvalidSkill,

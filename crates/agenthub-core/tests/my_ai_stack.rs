@@ -515,7 +515,7 @@ fn error_contract_maps_stack_errors() {
         .unwrap_err();
     let envelope = ApiError::from_error(&err);
     assert_eq!(envelope.code, ErrorCode::InvalidInput);
-    assert_eq!(envelope.retryable, false);
+    assert!(!envelope.retryable);
     // RESOURCE_CONFLICT exit 4 for state conflicts (same arm as PlanStale).
     assert_eq!(
         ErrorCode::ResourceConflict.exit_code(),

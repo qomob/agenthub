@@ -1,11 +1,12 @@
 # AgentHub CLI
 
-`agenthub` CLI 与桌面 GUI 共用同一个 `agenthub-core` 引擎，行为一致。构建：`./scripts/cargo.sh build -p agenthub-cli`（产物 `target/debug/agenthub`）。
-
+`agenthub` CLI 与桌面 GUI 共用同一个 `agenthub-core` 引擎，行为一致。安装 DMG 的用户可直接使用随应用分发的 `/Applications/AgentHub.app/Contents/MacOS/agenthub-cli`（无需 Rust 工具链）；从源码构建：`./scripts/cargo.sh build -p agenthub-cli`（产物 `target/debug/agenthub`），或 `pnpm sidecar` 生成 Tauri sidecar。
 
 CLI 是同一引擎的薄前端，**默认只打印计划，不会写 Agent 目录**。全局参数：`--home <DIR>`（等价 `AGENTHUB_HOME`，用于隔离测试）、`--json`。
 
 退出码：`0` 成功；`1` 旧（legacy）命令的通用失败；`2` 部分成功 / 计划包含 blocked/conflict / 缺少 `--yes`；`3` 无效输入 / 不支持的 v3.1 能力；`4` 需要审批 / 计划过期 / 审批过期或 token 错误；`5` 运行时失败 / 需要人工恢复。v3.1 命令（`operations preview|approve|apply|recover`、`agents inspect`）在 `--json` 下使用共享 `ApiResult` 信封（成功写 stdout，失败写 stderr）。
+
+`--json` 输出中的 `applied` 字段仅在操作 `status=success` 时为 `true`；partial/failed 时仍返回 `result` 对象，请以退出码与 `result.status` 为准。
 
 ```bash
 BIN=./target/debug/agenthub

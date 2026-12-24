@@ -336,7 +336,7 @@ fn walk_records(root: &Path) -> Vec<FileRecord> {
                 size: meta.as_ref().map(|meta| meta.len()).unwrap_or(0),
                 mode: meta
                     .as_ref()
-                    .map(|meta| file_mode_from_metadata(meta))
+                    .map(file_mode_from_metadata)
                     .unwrap_or(0),
                 is_symlink: false,
                 link_target: None,
@@ -897,6 +897,7 @@ fn scan_script_patterns(rel: &str, text: &str, findings: &mut Vec<AuditFinding>)
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn record_hit(
     hits: &mut BTreeMap<&'static str, PatternHit>,
     condition: bool,
@@ -924,7 +925,7 @@ fn record_hit(
 
 fn pipe_to_shell(lower: &str) -> bool {
     lower.split('|').skip(1).any(|segment| {
-        let first = segment.trim_start().split_whitespace().next().unwrap_or("");
+        let first = segment.split_whitespace().next().unwrap_or("");
         matches!(
             first,
             "sh" | "bash" | "zsh" | "dash" | "/bin/sh" | "/bin/bash" | "/bin/zsh"
@@ -1100,7 +1101,7 @@ fn has_password_assignment(line: &str) -> bool {
         if starts_token {
             let tail_lower = &lower[index + KEY.len()..];
             let tail = &line[index + KEY.len()..];
-            if let Some(separator) = tail_lower.find(|ch| ch == '=' || ch == ':') {
+            if let Some(separator) = tail_lower.find(['=', ':']) {
                 let rest = tail[separator + 1..].trim_start();
                 let mut chars = rest.chars();
                 if let Some(quote) = chars.next() {

@@ -1935,6 +1935,12 @@ impl Database {
         Ok(out)
     }
 
+    /// Maximum rows kept in `audit_events`. Older rows are pruned after each
+    /// insert so long-running installs do not grow the local database without
+    /// bound. The newest records (what the Activity page and diagnostics read)
+    /// are always preserved.
+    pub const AUDIT_EVENT_RETENTION: usize = 20_000;
+
     pub fn insert_audit_event(
         &self,
         actor: &str,
@@ -1954,7 +1960,25 @@ impl Database {
                 crate::util::now()
             ],
         )?;
+        self.prune_audit_events(Self::AUDIT_EVENT_RETENTION)?;
         Ok(())
+    }
+
+    /// Keep only the newest `keep` audit events; returns how many rows were
+    /// deleted. Used by `insert_audit_event` and by retention tests.
+    pub fn prune_audit_events(&self, keep: usize) -> Result<usize> {
+        // `rowid` preserves insertion order even when two events share the
+        // same second-resolution `occurred_at` timestamp.
+        let removed = self.conn.execute(
+            "DELETE FROM audit_events
+             WHERE rowid NOT IN (
+                 SELECT rowid FROM audit_events
+                 ORDER BY rowid DESC
+                 LIMIT ?1
+             )",
+            params![keep as i64],
+        )?;
+        Ok(removed)
     }
 
     /// Read audit events newest-first, newest `limit` records. Used by the My

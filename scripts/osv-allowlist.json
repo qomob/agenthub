@@ -1,0 +1,23 @@
+{
+  "reviewed_at": "2026-12-25",
+  "advisories": [
+    {
+      "ecosystem": "crates.io",
+      "package": "zbus_names",
+      "id": "RUSTSEC-2026-0371",
+      "reason": "Unmaintained; Linux-only transitive dependency of Tauri D-Bus integration, not compiled into the macOS build."
+    },
+    {
+      "ecosystem": "crates.io",
+      "package": "zvariant",
+      "id": "RUSTSEC-2026-0370",
+      "reason": "Unmaintained; Linux-only transitive dependency of Tauri D-Bus integration, not compiled into the macOS build."
+    },
+    {
+      "ecosystem": "crates.io",
+      "package": "zvariant_derive",
+      "id": "RUSTSEC-2026-0372",
+      "reason": "Unmaintained; Linux-only transitive dependency of Tauri D-Bus integration, not compiled into the macOS build."
+    }
+  ]
+}

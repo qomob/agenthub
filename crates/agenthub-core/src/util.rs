@@ -15,7 +15,62 @@ use crate::error::{Error, Result};
 
 /// RFC3339 timestamp in UTC, second precision (stable, sortable).
 pub fn now() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    let now = time::OffsetDateTime::now_utc();
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        now.year(),
+        u8::from(now.month()),
+        now.day(),
+        now.hour(),
+        now.minute(),
+        now.second()
+    )
+}
+
+/// Local calendar date ("today") used for renewal windows. Falls back to UTC
+/// when the platform refuses to report the local offset.
+pub fn today_local() -> time::Date {
+    time::OffsetDateTime::now_local()
+        .unwrap_or_else(|_| time::OffsetDateTime::now_utc())
+        .date()
+}
+
+/// Strictly parse `YYYY-MM-DD` into a calendar date.
+pub fn parse_iso_date(value: &str) -> Option<time::Date> {
+    let bytes = value.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    // Reject non-ASCII bytes before slicing so byte indices are char boundaries.
+    if !bytes
+        .iter()
+        .enumerate()
+        .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let year: i32 = value[0..4].parse().ok()?;
+    let month_num: u8 = value[5..7].parse().ok()?;
+    let day: u8 = value[8..10].parse().ok()?;
+    let month = time::Month::try_from(month_num).ok()?;
+    time::Date::from_calendar_date(year, month, day).ok()
+}
+
+/// Format a calendar date as `YYYY-MM-DD`.
+pub fn format_iso_date(date: time::Date) -> String {
+    format!(
+        "{:04}-{:02}-{:02}",
+        date.year(),
+        u8::from(date.month()),
+        date.day()
+    )
+}
+
+/// Add (or subtract) whole days from a calendar date.
+pub fn add_days(date: time::Date, days: i64) -> Option<time::Date> {
+    let julian = i64::from(date.to_julian_day()).checked_add(days)?;
+    let julian = i32::try_from(julian).ok()?;
+    time::Date::from_julian_day(julian).ok()
 }
 
 pub fn new_id() -> String {
@@ -344,5 +399,42 @@ pub fn safe_segment(input: &str) -> String {
 }
 
 pub fn now_for_path() -> String {
-    chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string()
+    let now = time::OffsetDateTime::now_utc();
+    format!(
+        "{:04}{:02}{:02}-{:02}{:02}{:02}",
+        now.year(),
+        u8::from(now.month()),
+        now.day(),
+        now.hour(),
+        now.minute(),
+        now.second()
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_iso_date_validates_and_rejects_unicode_safely() {
+        let date = parse_iso_date("2026-11-12").expect("valid date");
+        assert_eq!(format_iso_date(date), "2026-11-12");
+        assert!(parse_iso_date("2026-02-30").is_none());
+        assert!(parse_iso_date("2026-1-2").is_none());
+        assert!(parse_iso_date("2026-11-1é").is_none());
+        assert!(parse_iso_date("é026-11-12").is_none());
+        let shifted = add_days(date, 20).expect("add days");
+        assert_eq!(format_iso_date(shifted), "2026-12-02");
+        assert!(add_days(date, -1).is_some());
+    }
+
+    #[test]
+    fn now_and_path_timestamp_have_expected_shapes() {
+        let stamp = now();
+        assert_eq!(stamp.len(), 20, "{stamp}");
+        assert!(stamp.ends_with('Z'), "{stamp}");
+        let path_stamp = now_for_path();
+        assert_eq!(path_stamp.len(), 15, "{path_stamp}");
+        assert_eq!(&path_stamp[8..9], "-");
+    }
 }

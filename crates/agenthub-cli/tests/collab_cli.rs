@@ -544,3 +544,65 @@ fn collab_register_mcp_defines_and_distributes_the_endpoint() {
     assert_eq!(payload["plan"]["summary"]["noop"], 1, "{payload}");
     assert_eq!(payload["plan"]["summary"]["create"], 0, "{payload}");
 }
+
+#[test]
+fn concurrent_cli_handoffs_retry_runtime_lock() {
+    let temp = TempDir::new().expect("tempdir");
+    let home = home_with_agents(&temp, &[".codex"]);
+    let project = temp.path().join("project");
+    fs::create_dir_all(&project).expect("project");
+    let project_str = project.to_string_lossy().to_string();
+    let added = cli(&home, &["projects", "add", &project_str, "--json"]);
+    assert_eq!(
+        exit_code(&added),
+        0,
+        "stderr: {}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+
+    let handles: Vec<_> = (0..10)
+        .map(|i| {
+            let home = home.clone();
+            let project = project.clone();
+            std::thread::spawn(move || {
+                let project_str = project.to_string_lossy().to_string();
+                let goal = format!("concurrent handoff {i}");
+                let out = Command::new(env!("CARGO_BIN_EXE_agenthub"))
+                    .env("AGENTHUB_HOME", &home)
+                    .env_remove("AGENTHUB_DATA_DIR")
+                    .args([
+                        "handoff",
+                        "new",
+                        "--project",
+                        &project_str,
+                        "--from",
+                        "codex",
+                        "--goal",
+                        &goal,
+                        "--json",
+                    ])
+                    .output()
+                    .expect("run agenthub CLI");
+                (i, out)
+            })
+        })
+        .collect();
+    for handle in handles {
+        let (i, out) = handle.join().expect("join CLI thread");
+        assert_eq!(
+            exit_code(&out),
+            0,
+            "handoff {i} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let listed = cli(&home, &["handoff", "list", "--project", &project_str, "--json"]);
+    assert_eq!(exit_code(&listed), 0);
+    let handoffs = stdout_json(&listed);
+    assert_eq!(
+        handoffs.as_array().expect("handoff array").len(),
+        10,
+        "every concurrent handoff must be written"
+    );
+}

@@ -1,7 +1,12 @@
 #!/bin/bash
 # v3.1 Phase 1 acceptance: isolated-home DB migration, approval flow, CAS,
 # journal and recovery. Never writes a real agent directory.
+# By default it never reads the real ~/.agenthub either. Set
+# AGENTHUB_ACCEPTANCE_COPY_REAL_DB=1 to opt in to copying a real DB into a
+# 0700 scratch directory for a migration smoke check; the copy is removed
+# before the script exits.
 set -u
+umask 077
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="$REPO/target/debug/agenthub"
@@ -12,7 +17,7 @@ fail() { echo "FAIL  $*"; FAIL=1; }
 json() { python3 -c "import json,sys; d=json.load(sys.stdin); print(eval('d'+sys.argv[1]))" "$1" 2>/dev/null; }
 
 rm -rf "$LOG"
-mkdir -p "$LOG/home/.codex" "$LOG/home/.workbuddy" "$LOG/src/alpha-skill" "$LOG/legacy-home/.agenthub"
+mkdir -p "$LOG/home/.codex" "$LOG/home/.workbuddy" "$LOG/src/alpha-skill"
 
 cat > "$LOG/src/alpha-skill/SKILL.md" <<'SKILL'
 ---
@@ -30,10 +35,12 @@ echo "== build CLI =="
 [ $? -eq 0 ] && pass "cargo build -p agenthub-cli" || { fail "cargo build"; tail -20 "$LOG/build.log"; exit 1; }
 
 # ---------------------------------------------------------------------------
-# 1. Real user DB copy: migrate v2 -> v3, backup, data preserved.
+# 1. Optional real user DB copy: migrate to the current schema, data preserved.
+#    Off by default so CI and routine runs never read the real user database.
 # ---------------------------------------------------------------------------
-echo "== legacy database migration (copy of ~/.agenthub) =="
-if [ -f "$HOME/.agenthub/agenthub.db" ]; then
+echo "== legacy database migration (optional copy of ~/.agenthub) =="
+if [ "${AGENTHUB_ACCEPTANCE_COPY_REAL_DB:-0}" = "1" ] && [ -f "$HOME/.agenthub/agenthub.db" ]; then
+  mkdir -p "$LOG/legacy-home/.agenthub"
   cp "$HOME/.agenthub/agenthub.db" "$LOG/legacy-home/.agenthub/agenthub.db"
   [ -f "$HOME/.agenthub/agenthub.db-wal" ] && cp "$HOME/.agenthub/agenthub.db-wal" "$LOG/legacy-home/.agenthub/agenthub.db-wal"
   [ -f "$HOME/.agenthub/agenthub.db-shm" ] && cp "$HOME/.agenthub/agenthub.db-shm" "$LOG/legacy-home/.agenthub/agenthub.db-shm"
@@ -44,24 +51,25 @@ if [ -f "$HOME/.agenthub/agenthub.db" ]; then
   sqlite3 "$LOG/legacy-home/.agenthub/agenthub.db" "UPDATE settings SET value='[]' WHERE key='project_roots';" 2>/dev/null
   AGENTHUB_HOME="$LOG/legacy-home" "$BIN" doctor --json > "$LOG/legacy-doctor.json" 2> "$LOG/legacy-doctor.err"
   CODE=$?
-  [ "$CODE" -eq 0 ] && pass "doctor on v2 DB copy (exit 0)" || fail "doctor on v2 DB copy (exit $CODE)"
+  [ "$CODE" -eq 0 ] && pass "doctor on copied DB (exit 0)" || fail "doctor on copied DB (exit $CODE)"
   AFTER=$(sqlite3 "$LOG/legacy-home/.agenthub/agenthub.db" 'select count(*) from capabilities;' 2>/dev/null)
   [ "$BEFORE" = "$AFTER" ] && pass "capabilities preserved ($BEFORE -> $AFTER)" || fail "capabilities changed $BEFORE -> $AFTER"
   VER=$(sqlite3 "$LOG/legacy-home/.agenthub/agenthub.db" 'PRAGMA user_version;')
-  [ "$VER" = "3" ] && pass "schema user_version=3" || fail "schema user_version=$VER"
+  [ "$VER" = "5" ] && pass "schema user_version=5" || fail "schema user_version=$VER"
   INTEG=$(sqlite3 "$LOG/legacy-home/.agenthub/agenthub.db" 'PRAGMA integrity_check;')
   [ "$INTEG" = "ok" ] && pass "integrity_check ok" || fail "integrity_check: $INTEG"
   # The pre-migration backup only exists when this copy actually migrated
-  # (source user_version < 3). Re-runs against an already-v3 database skip
-  # migration by design and must not fail on the absent backup.
-  if [ "${SRCVER:-0}" -lt 3 ]; then
-    ls "$LOG/legacy-home/.agenthub/backups"/pre-migration-v2-*/agenthub.db >/dev/null 2>&1 \
+  # (source user_version < 5).
+  if [ "${SRCVER:-0}" -lt 5 ]; then
+    ls "$LOG/legacy-home/.agenthub/backups"/pre-migration-v*/agenthub.db >/dev/null 2>&1 \
       && pass "pre-migration backup exists" || fail "pre-migration backup missing"
   else
-    echo "SKIP  pre-migration backup (source DB already v3, no migration ran)"
+    echo "SKIP  pre-migration backup (source DB already v5, no migration ran)"
   fi
+  # Never leave a copy of the real metadata database behind.
+  rm -rf "$LOG/legacy-home"
 else
-  echo "SKIP  no real ~/.agenthub database on this machine"
+  echo "SKIP  real ~/.agenthub copy disabled (set AGENTHUB_ACCEPTANCE_COPY_REAL_DB=1 to opt in)"
 fi
 
 # ---------------------------------------------------------------------------

@@ -323,12 +323,11 @@ enabled = true
         format!("{:?}", update_result.status),
     );
     let expected_hash = updated.version.content_hash.clone();
-    let deployed_hash = agenthub_core::util::hash_dir(&home.join(".codex/skills/chat-ui"))
-        .map_err(agenthub_core::Error::from)?;
+    let deployed_hash = agenthub_core::util::hash_dir(&home.join(".codex/skills/chat-ui"))?;
     checker.check(
         "deployed content matches new version",
         deployed_hash == expected_hash,
-        format!("{}", &deployed_hash[..12]),
+        &deployed_hash[..12],
     );
     let rollback = hub.rollback_operation(&update_plan.operation_id)?;
     checker.check(
@@ -336,8 +335,7 @@ enabled = true
         matches!(rollback.status, OperationStatus::Success),
         format!("{:?}", rollback.status),
     );
-    let restored_hash = agenthub_core::util::hash_dir(&home.join(".codex/skills/chat-ui"))
-        .map_err(agenthub_core::Error::from)?;
+    let restored_hash = agenthub_core::util::hash_dir(&home.join(".codex/skills/chat-ui"))?;
     checker.check(
         "rollback restored previous deployed content",
         restored_hash == v1_hash,

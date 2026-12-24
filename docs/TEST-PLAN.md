@@ -190,7 +190,7 @@
 | D9 | 一个目标失败 | 其他目标自动恢复、operation=failed | 🟡 逻辑存在；无专门测试（可用不可写目录模拟） |
 | D10 | 回滚时目标被外部改 | 该目标回滚失败、整体 partial、不覆盖 | 🟡 本次 harness 观察到 partial；无自动测试 |
 | D11 | 项目级安装 | scope=project 的落点与记录 | ⛔ 未实现（installations.scope 恒 global） |
-| D12 | 目标不在白名单根 | 拒绝 | ⛔ `target_within_roots` 未接入 |
+| D12 | 目标不在白名单根 | 拒绝 | ✅ 0.6.0 `validate_plan_targets`；`v31_operations.rs::apply_rejects_tampered_plan_target_outside_allowed_roots` |
 | D13 | 卸载（按 installation id） | 删除部署、保留库/快照 | ✅ 真实 Mac 验收 + `skills uninstall`（无自动测试） |
 | D14 | `sync --dry-run` 仅有更新 | updates/plans 正常，exit 0，不写 | ✅ 真实 Mac 验收；自动测试覆盖 update 场景 |
 | D15 | `sync --dry-run` 有 drift/missing/blocked/conflict | exit 2 | 🟡 代码逻辑具备；无专门测试 |

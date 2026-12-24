@@ -9,8 +9,8 @@ description = "AgentHub core engine: capability registry, agent adapters, transa
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-serde_yaml.workspace = true
-chrono.workspace = true
+serde-saphyr.workspace = true
+time.workspace = true
 uuid.workspace = true
 sha2.workspace = true
 hex.workspace = true

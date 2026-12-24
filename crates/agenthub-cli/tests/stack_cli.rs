@@ -88,7 +88,6 @@ fn assert_error_envelope(output: &Output, expected_code: &str) -> Value {
 struct Fixture {
     _temp: TempDir,
     home: PathBuf,
-    source: PathBuf,
 }
 
 impl Fixture {
@@ -103,11 +102,7 @@ impl Fixture {
             "---\nname: alpha\ndescription: stack cli test skill.\nversion: 1.0.0\n---\n\nbody\n",
         )
         .expect("write SKILL.md");
-        Fixture {
-            _temp: temp,
-            home,
-            source,
-        }
+        Fixture { _temp: temp, home }
     }
 
     fn cli(&self, args: &[&str]) -> Output {

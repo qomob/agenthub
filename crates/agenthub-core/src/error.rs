@@ -12,8 +12,6 @@ pub enum Error {
     Database(#[from] rusqlite::Error),
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
-    #[error("yaml error: {0}")]
-    Yaml(#[from] serde_yaml::Error),
     #[error("toml error: {0}")]
     Toml(String),
     #[error("zip error: {0}")]

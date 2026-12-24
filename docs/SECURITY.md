@@ -114,14 +114,14 @@
 | # | 威胁 | 攻击面 | 已实现控制 | 剩余风险 |
 |---|---|---|---|---|
 | T1 | **恶意 zip**（路径穿越、zip bomb、符号链接、超大文件） | `skills import --path *.zip` | 条目数 ≤ 4000；解压总量 ≤ 100MB；NUL 路径拒绝；symlink 条目拒绝；`..`/绝对路径（含 `//`、盘符）拒绝；规范化后必须仍在解压根内（`skill.rs:373-472`、`skill.rs:438-460`、`MAX_ARCHIVE_*` 见 `skill.rs:19-21`） | 未限制压缩比（但有 100MB 解压上限）；导入后可用静态审计发现已知高危模式，但审计不是完备扫描 |
-| T2 | **符号链接逃逸** | 导入目录/库内容/部署目标 | `hash_dir` 拒绝指向技能根之外的 symlink（`util.rs:65-109`）；`copy_dir` 拒绝复制逃逸链接（`util.rs:199-234`）；`remove_path` 用 `symlink_metadata` 不跟随（`util.rs:183-197`）；部署后校验 symlink 解析在库内（`ops.rs:479-521`） | 目标 Agent 是否跟随 symlink 未逐一验证（只有 DSH 标 `Supported`）；symlink 安装本身可能把库路径暴露给 Agent |
-| T3 | **路径穿越 / 任意目标写入** | 计划注入、自定义根、MCP target | 目标必须绝对路径且有父/文件名（`ops.rs:210-222`）；自定义根必须绝对路径（`service.rs:269-276`）；MCP target 来自 adapter 的固定 spec；归档路径规范化 | `target_within_roots()` 存在但**没有调用方**（`ops.rs:870-882`）；当前只靠 adapter/root 生成路径，缺少最后一道白名单断言 |
+| T2 | **符号链接逃逸** | 导入目录/库内容/部署目标/项目 handoff | `hash_dir` 拒绝指向技能根之外的 symlink（`util.rs:65-109`）；`copy_dir` 拒绝复制逃逸链接（`util.rs:199-234`）；`remove_path` 用 `symlink_metadata` 不跟随（`util.rs:183-197`）；部署后校验 symlink 解析在库内（`ops.rs:479-521`）；**项目 handoff**：`.agenthub` / `.agenthub/handoffs` 任一级为 symlink 或解析后逃出规范化项目根即 `Blocked`，symlink handoff 文件不读不列（`collab.rs::handoff_dir_checked` / `reject_symlinked_handoff_file`，0.6.0） | 目标 Agent 是否跟随 symlink 未逐一验证（只有 DSH 标 `Supported`）；symlink 安装本身可能把库路径暴露给 Agent |
+| T3 | **路径穿越 / 任意目标写入** | 计划注入、自定义根、MCP target | 目标必须绝对路径且有父/文件名（`ops.rs` preflight）；自定义根必须绝对路径；归档路径规范化；**白名单断言**：`AgentHub::validate_plan_targets` 在 approve 与 apply 前校验目标位于该 agent 的 adapter 安装根 / 自定义 skill 根 / MCP 目标 / 已记录的 installation（`service.rs`，0.6.0） | 自定义 skill 根允许用户登记任意绝对路径（显式配置，属用户决策）；同用户进程若篡改数据库并同时伪造根配置不在防护边界内 |
 | T4 | **外部篡改**（用户/IDE 在预览后改了文件） | Skill/MCP 目标 | 计划记录 `current_hash`/`entry_hash`；preflight 拒绝 Create/Replace/Remove 与预期不符的目标；回滚拒绝覆盖操作后被修改的目标（`ops.rs:200-292`、`ops.rs:697-710`） | MCP 已改为按条目 hash 比较（`ops.rs:220-260`）；本次测试以非 force 通过 |
 | T5 | **凭据泄露（落库/落盘/日志）** | env/headers、快照、备份、进程参数 | env 值只进 Keychain（`mcp.rs:22-105`）；DB 的 `mcp_definitions.env_keys` 只有 key 名；**分发计划 payload 已剥离 env 值**，执行时才从 Keychain 重建（`mcp.rs:883-890`、`mcp.rs:1111-1122`）；审计日志只记 id/路径/hash（`ops.rs:24-44`） | headers 值只存 Keychain、DB 行只存 header 名（值已置空），计划 payload 同样剥离；`security -i` stdin 模式避免 argv 暴露（引号/反斜杠/换行值回退 argv，属残余风险）；快照/备份仍复制含 token 的配置文件且不加密 |
-| T6 | **并发写入** | GUI + CLI 同时操作 | 进程内 `write_lock`；apply/rollback 用 `<library_root>/.agenthub.lock` 跨进程互斥（`ops.rs:35-46`）；SQLite WAL + busy_timeout=5s | import/staging、`mcp_upsert`、`mcp_set_secret`、设置写入没有跨进程锁；两个进程可能同时规划同一目标 |
+| T6 | **并发写入** | GUI + CLI 同时操作 | 进程内 `write_lock`；修改类 service 入口持有 `runtime.lock`（flock，进程崩溃自动释放）；apply/rollback 另有 `<library_root>/.agenthub.lock`；SQLite WAL + busy_timeout=5s；MCP 工具环与 CLI `handoff new` 对 runtime 忙做 25×40ms 有界重试（0.6.0） | 锁为立即失败（不排队）；超过重试窗口的并发写仍返回 `Blocked`（无损坏、需重试）；只读操作不加锁 |
 | T7 | **不可信 Git 仓库** | `skills import --git` | 仅接受 https/http/ssh/git@/file:///绝对路径；浅克隆 `--depth 1 --no-tags`；删除 `.git`；不递归 submodule；`GIT_TERMINAL_PROMPT=0`、`GIT_ASKPASS=true`（`skill.rs:462-505`） | 不校验签名/来源；不限制仓库大小；`git` 本身及全局 config 可信；导入内容可能含恶意提示词/脚本，AgentHub 不执行但会分发 |
-| T8 | **UI 注入（XSS/危险链接）** | 技能详情、MCP 原始 JSON、路径 | SKILL.md 用自定义块解析 + 文本插值，**不使用 `v-html`**（`src/lib/markdown.ts`）；Tauri CSP `script-src 'self'`、`style-src 'unsafe-inline'`（`tauri.conf.json`）；外部链接通过 `opener` 打开固定官方 URL | 页面已落地但未做运行时注入验证；`style-src 'unsafe-inline'` 是 Tailwind/内联样式需要；未来若渲染 HTML 或用户 URL 需重新评估 |
-| T9 | **恶意/损坏配置** | Skill frontmatter、MCP JSON/TOML、Agent 配置 | YAML 解析失败 → 该技能 invalid，不中断其他扫描；JSON/TOML 解析失败 → **拒绝覆盖**（`mcp.rs:213-216`、`mcp.rs:236-241`）；SKILL.md ≤1MB；正文 >100KB 给 warning | 解析器本身（serde_yaml/serde_json/toml_edit）的漏洞属于依赖风险；未做 fuzz |
+| T8 | **UI 注入（XSS/危险链接）** | 技能详情、MCP 原始 JSON、路径 | SKILL.md 用自定义块解析 + 文本插值，**不使用 `v-html`**（`src/lib/markdown.ts`）；Tauri CSP `script-src 'self'`、`style-src 'unsafe-inline'`（`tauri.conf.json`）；外部链接通过 `opener` 打开官方 URL（均为 adapter 静态 https 常量；0.6.0 起 `openExternal` 仅允许 `https:` 协议） | 页面已落地但未做运行时注入验证；`style-src 'unsafe-inline'` 是 Tailwind/内联样式需要；未来若渲染 HTML 或用户 URL 需重新评估 |
+| T9 | **恶意/损坏配置** | Skill frontmatter、MCP JSON/TOML、Agent 配置 | YAML 解析失败 → 该技能 invalid，不中断其他扫描；JSON/TOML 解析失败 → **拒绝覆盖**（`mcp.rs:213-216`、`mcp.rs:236-241`）；SKILL.md ≤1MB；正文 >100KB 给 warning | 解析器本身（serde-saphyr/serde_json/toml_edit）的漏洞属于依赖风险；未做 fuzz |
 | T10 | **误写真实 Agent 目录** | 首次使用、测试 | 默认 UI 预览 + 确认；CLI 默认只打印计划（`--yes` 才执行）；测试应使用 `AGENTHUB_HOME`/`--home` | `--home` 不隐藏 `/Applications`，真实 app 仍会被检测；验证不充分时仍可能向 `~/.claude/skills` 等未验证根写入（Claude/Cursor 为 `VerificationRequired` 但允许安装） |
 | T11 | **静态审计漏报/误报** | 第三方 skill 的脚本/提示词 | 确定性规则覆盖 spec/脚本高危/凭据/网络/权限/引用/依赖；finding 可解释、有 severity/category/path/suggestion；不执行脚本、不联网、无 AI 评分 | 规则是启发式，混淆/动态生成/二进制 payload 可能漏报；也可能误报；**不能当作完备安全证明** |
 | T12 | **人工证据被夸大/伪造** | `validations_record` 的 notes/evidence | 证据绑定 capability version + agent；只有 manual passed 可贡献 verified；UI 明确「人工证据，不是自动通过」；操作写 JSONL 审计 | notes/evidence 是用户输入，AgentHub 不做真实性/防伪证明；不能用于对外安全认证 |
@@ -224,7 +224,7 @@
 |---|---|---|
 | 进程权限 | 普通用户，无 root | 合理 |
 | 读取范围 | 仅 adapter 声明的 skill 根 + MCP 配置文件 + 用户选择目录 | 基本最小；WorkBuddy 扫描根不含凭据目录 |
-| 写入范围 | 安装根 / MCP target / 库目录 / 快照 / 备份 | 缺少 `target_within_roots` 断言 |
+| 写入范围 | 安装根 / MCP target / 库目录 / 快照 / 备份 / 已登记项目 handoff | approve/apply 前有 `validate_plan_targets` 白名单断言（adapter 安装根、自定义 skill 根、MCP 目标、已记录 installation）；handoff 写入限制在规范化项目根内且拒绝 symlink |
 | 网络 | 默认 0；仅 Git 导入时调用本机 git | 合理 |
 | Keychain | MCP env 与 headers；按 `server/key` 与 `server/header/name` 命名 | 写入走 `security -i` stdin，不经 argv（特殊字符回退 argv） |
 | 后台常驻 | 无 watcher、无定时任务 | 无额外攻击面 |
@@ -279,9 +279,10 @@ MCP env 值：
 | R3 | ~~`security` argv 暴露 secret~~ **已修复（0.5.0）** | 默认走 `security -i` stdin 模式（已实测），secret 不出现在 argv；含引号/反斜杠/换行的值无法被 `security -i` 词法解析，**回退 argv 模式**（残余风险） |
 | R4 | **快照/备份含明文凭据** | `snapshot_target` 整文件复制；`create_backup` 复制 DB | 备份目录应与库同权限保护；文档与 UI 应提示「快照可能含配置中的 token」 |
 | R5 | ~~MCP 非 force 被误报外部修改~~ **已修复** | `ops.rs:220-260`、`mcp.rs:1002-1060` | MCP preflight 改为按条目 hash；移除计划记录当前条目 hash。回归测试通过 |
-| R6 | **`target_within_roots` 未调用** | `ops.rs:870-882` | 建议在 preflight 中按 adapter install roots 做最终断言 |
+| R6 | ~~白名单根最终断言缺失~~ **已修复（0.6.0）** | `AgentHub::validate_plan_targets`（`service.rs`）在 approve/apply 前校验 adapter 安装根 / 自定义 skill 根 / MCP 目标 / 已记录 installation；`tests/v31_operations.rs::apply_rejects_tampered_plan_target_outside_allowed_roots` | 自定义根仍由用户显式设置 |
 | R7 | **VerificationRequired 仍可安装** | `service.rs:966-968` | Claude Code/Cursor 会在未验证时写入 `~/.claude/skills`/`~/.cursor/skills`；UI 必须强提示或禁用 |
 | R8 | **Windows/Linux 无验证** | 全部 `std::os::unix::fs::symlink`；Keychain 仅 macOS | 非 macOS 上可能直接失败；MVP 仅支持 macOS Apple Silicon |
+| R18 | ~~项目 handoff 目录 symlink 逃逸~~ **已修复（0.6.0）** | `.agenthub` / `handoffs` 任一级 symlink 或解析后逃出项目根返回 `Blocked`；symlink handoff 文件不读不列；`tests/collab.rs::handoff_refuses_symlinked_project_directories_and_files` | 同用户进程若直接绕过 AgentHub 写项目文件不属本边界 |
 
 ### 6.2 中风险
 
@@ -290,9 +291,9 @@ MCP env 值：
 | R9 | 静态审计是启发式 | 规则覆盖已知模式，但不是完备安全证明；混淆/动态生成/二进制 payload 可能漏报；UI 应展示 finding 与「非保证」说明 |
 | R10 | 未签名 Git 仓库 | 只做浅克隆，不校验 commit 签名/来源可信度 |
 | R11 | 导入大小上限 | zip 100MB / 4000 条目；单个 SKILL.md 1MB；无单文件上限（总解压上限覆盖） |
-| R12 | 并发锁缺口 | import/设置/MCP 定义写入没有跨进程锁；GUI+CLI 同时操作可能竞争 |
+| R12 | 并发锁策略 | 0.5.0 起修改类 service 入口（import/settings/MCP/profiles/validation/plans/handoff）均持 runtime lock；0.6.0 为 CLI `handoff new` 增加 25×40ms 有界重试；锁不排队，超时仍返回 `Blocked` |
 | R13 | GUI 已人工运行验收 | 隔离 home 下 Dashboard/onboarding 正常（见 ACCEPTANCE-REPORT）；仍无自动化注入/XSS 测试 |
-| R14 | 依赖供应链 | rusqlite/toml_edit/serde 等为常规依赖；无 `cargo audit` 记录（本次未执行） |
+| R14 | 依赖供应链 | 2026-12-25 起 `scripts/osv_audit.py` 对 `Cargo.lock` + `pnpm-lock.yaml` 做 OSV 扫描并纳入 CI；已升级 serde_json 1.0.157 / rusqlite 0.44（libsqlite3-sys 0.41）/ zip 9.10.1 / tokio 1.55 / url 2.5.9 / tao 0.38 / cookie 0.18.4 / vue-i18n 11.6 / vite 8.4.6；`scripts/osv-allowlist.json` 记录 3 条豁免（zbus_names / zvariant / zvariant_derive，仅 Linux 传递依赖，macOS 构建不编译）；chrono→time、serde_yaml→serde-saphyr 已完成迁移 |
 | R16 | 验证证据不可防伪 | `notes/evidence` 为用户输入；只能作为人工证据，不能作为安全认证；后续可加 hash/附件 |
 | R17 | Agent 版本探测依赖 bundle/CLI | 非标准打包/输出格式可能导致未知；不猜测，不自动阻断 |
 | R15 | 签名/公证 | 0.4.0 `.app`/`.dmg` 已产出并安装；未签名/未公证；分发给他人前需完成 Developer ID + notarization |

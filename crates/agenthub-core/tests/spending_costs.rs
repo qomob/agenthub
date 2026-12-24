@@ -18,12 +18,9 @@ use common::Fixture;
 
 /// Day offsets for renewal-window tests (YYYY-MM-DD strings).
 fn iso_date(offset_days: i64) -> String {
-    chrono::Local::now()
-        .date_naive()
-        .checked_add_signed(chrono::Duration::days(offset_days))
-        .unwrap()
-        .format("%Y-%m-%d")
-        .to_string()
+    let today = agenthub_core::util::today_local();
+    let shifted = agenthub_core::util::add_days(today, offset_days).expect("date offset");
+    agenthub_core::util::format_iso_date(shifted)
 }
 
 fn item(hub: &agenthub_core::AgentHub, name: &str) -> StackItemView {

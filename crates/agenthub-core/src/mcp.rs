@@ -607,10 +607,7 @@ fn json_to_item(value: &Value) -> Item {
         Value::Array(items) => {
             let mut array = toml_edit::Array::new();
             for item in items {
-                match json_to_item(item) {
-                    Item::Value(value) => array.push(value),
-                    _ => {}
-                }
+                if let Item::Value(value) = json_to_item(item) { array.push(value) }
             }
             Item::Value(toml_edit::Value::Array(array))
         }
@@ -1082,7 +1079,7 @@ pub fn discover(hub: &AgentHub, filter: Option<Vec<String>>) -> Result<Vec<Disco
                 }
             };
             for (name, entry) in entries {
-                let view = entry_view(&entry, &target.format);
+                let view = entry_view(&entry, target.format);
                 let already_known = hub.db_ref().find_mcp_by_name(&name)?.is_some();
                 out.push(DiscoveredMcp {
                     name,
@@ -1104,7 +1101,7 @@ pub fn discover(hub: &AgentHub, filter: Option<Vec<String>>) -> Result<Vec<Disco
             }
         }
     }
-    out.sort_by(|a, b| (a.agent_key.clone(), a.name.clone()).cmp(&(b.agent_key.clone(), b.name.clone())));
+    out.sort_by_key(|a| (a.agent_key.clone(), a.name.clone()));
     Ok(out)
 }
 
@@ -1128,7 +1125,7 @@ pub fn upsert(hub: &AgentHub, request: McpUpsertRequest) -> Result<McpServerView
             {
                 return Err(Error::msg("stdio MCP server requires a command"));
             }
-            if request.url.as_deref().unwrap_or_default().trim().len() > 0 {
+            if !request.url.as_deref().unwrap_or_default().trim().is_empty() {
                 return Err(Error::msg("stdio MCP server cannot have a URL"));
             }
         }
@@ -1136,13 +1133,11 @@ pub fn upsert(hub: &AgentHub, request: McpUpsertRequest) -> Result<McpServerView
             if request.url.as_deref().unwrap_or_default().trim().is_empty() {
                 return Err(Error::msg("HTTP/SSE MCP server requires a URL"));
             }
-            if request
+            if !request
                 .command
                 .as_deref()
                 .unwrap_or_default()
-                .trim()
-                .len()
-                > 0
+                .trim().is_empty()
             {
                 return Err(Error::msg("HTTP/SSE MCP server cannot have a command"));
             }
@@ -1178,7 +1173,7 @@ pub fn upsert(hub: &AgentHub, request: McpUpsertRequest) -> Result<McpServerView
     // only the header names (values blanked). Removed headers lose their
     // secrets.
     let server_id_for_headers = id.clone();
-    let header_names: Vec<String> = request.headers.iter().map(|(name, _)| name.clone()).collect();
+    let header_names: Vec<String> = request.headers.keys().cloned().collect();
     for (hname, hvalue) in &request.headers {
         set_header_secret(&server_id_for_headers, hname, hvalue)?;
     }
@@ -1246,7 +1241,7 @@ pub fn import(hub: &AgentHub, request: McpImportRequest) -> Result<McpServerView
         .ok_or_else(|| Error::not_found("MCP config target is not registered for this agent"))?;
     let entry = read_entry(&target.path, target.format, &request.name)?
         .ok_or_else(|| Error::not_found(format!("MCP server '{}' not found in {}", request.name, target.path.display())))?;
-    let view = entry_view(&entry, &target.format);
+    let view = entry_view(&entry, target.format);
     let transport = view.transport;
     let env_keys: Vec<String> = view.env_keys.clone();
     let headers: BTreeMap<String, String> = view.headers.clone();

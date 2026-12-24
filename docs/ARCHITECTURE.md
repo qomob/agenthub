@@ -18,7 +18,7 @@ AgentHub 是「本地 Agent 能力控制中心（Capability Control Center）」
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
 │ 表现层                                                               │
-│  Vue 3 UI (src/**，11 路由/12 视图)  Tauri 命令层 (73 个命令)         │
+│  Vue 3 UI (src/**，14 视图)  Tauri 命令层 (73 个命令)                │
 │  CLI (crates/agenthub-cli，已实现，薄前端；health/audit/deps/...)     │
 └───────────────────────────────┬──────────────────────────────────────┘
                                 │ 同一入口：AgentHub 服务
@@ -529,14 +529,14 @@ MCP 的格式扩展点集中在 `mcp.rs`：
 | # | 问题 | 证据 | 影响 |
 |---|---|---|---|
 | 1 | MCP 删除会留下空表/空对象 | `write_entries` 在删除后仍保留 `[mcp_servers]` 空表（TOML）或空 `servers` 对象（JSON）（`mcp.rs:203-277`） | 文件产生少量格式噪音；不丢数据 |
-| 2 | MCP headers 明文入库/入配置 | `mcp.rs:712`（存 headers）、`mcp.rs:466-474`（写入配置） | 可能含 `Authorization`；UI 已有警示，但仍未 Keychain 化（SECURITY R2） |
+| 2 | ~~MCP headers 明文入库/入配置~~ **已修复（0.5.0）** | headers 值只存 Keychain、DB 行只存 header 名（值置空）；计划 payload 剥离 headers、执行时重建；写入目标 Agent 配置时仍为明文（协议所需，UI 已警示） | 残余：目标配置文件明文 |
 | 3 | `record_snapshots` 是空实现 | `ops.rs:744-747` | 实际依赖逐 item 已写入的快照行；不会补漏 |
-| 4 | `target_within_roots` 未被调用 | `ops.rs:870-882`（grep 无调用方） | 目标路径合法性仅靠 preflight 的绝对路径检查 + adapter 生成的根 |
+| 4 | ~~白名单根最终断言缺失~~ **已修复（0.6.0）** | `AgentHub::validate_plan_targets`（`service.rs`）在 approve/apply 前校验 adapter 安装根 / 自定义 skill 根 / MCP 目标 / 已记录 installation | 自定义 skill 根由用户显式登记 |
 | 5 | 项目级安装语义 | `pick_install_root` 只区分 custom/global（`service.rs:1081-1108`），项目根按 custom root 处理 | `installations.scope` 可写 global/custom；项目级独立流程未实现 |
 | 6 | `scan_on_startup` 未在核心启动时生效 | `service.rs:117` 仅种值；`open()` 不扫描 | UI 在 `App.vue` 中按设置触发扫描；核心本身不自动扫描 |
-| 7 | 核心纯函数仍有覆盖缺口 | core 82（44 unit + 38 integration）、CLI 16、前端 38；Rust 98 | 已有大量单测；仍非全量穷举 |
-| 8 | 完整备份无恢复路径 | `library.rs` 只有 create/list | 备份只能手工拷回，UI 无恢复入口 |
-| 9 | 签名/公证 | 0.4.0 DMG 已产出（`AgentHub_0.4.0_aarch64.dmg`，3.97 MiB，17:37）；无签名/公证配置 | 本机构建 app+DMG 可用并已覆盖安装；分发给他人前需 Developer ID 签名 + notarization |
+| 7 | 核心纯函数仍有覆盖缺口 | Rust 264（core 82 unit + 138 integration + CLI 44）、前端 103（2026-12-25） | 已有大量单测；仍非全量穷举 |
+| 8 | ~~完整备份无恢复路径~~ **已修复（0.5.x → 0.6.0）** | `service.rs::restore_backup`（校验 manifest/checksum/integrity、安全备份、原子替换）；`tests/v31_operations.rs::backup_restore_round_trip_creates_safety_copy` / `restore_rejects_tampered_or_invalid_backups_without_touching_live_db` | 备份目录按用户权限保护（0700/0600） |
+| 9 | 签名/公证 | 0.6.0 DMG 构建验证（2026-12-25，`AgentHub_0.6.0_aarch64.dmg`）；实测 `codesign` 为 adhoc、无 TeamIdentifier、`stapler validate` 无票据 | 分发给他人前需 Developer ID 签名 + notarization |
 | 10 | `doctor().home` 命名 | `service.rs` 返回 `data_dir` | 字段名为历史遗留，实际是数据目录；文档/UI 标注为「数据目录」 |
 | 11 | 静态审计是启发式 | `audit.rs` 规则匹配 | 可能漏报/误报；不是完备安全证明，不执行脚本/不联网 |
 | 12 | 人工证据是用户输入 | `validation_runs.notes/evidence` | 真实性由用户负责；不自动判定通过、不做防伪 |
@@ -549,9 +549,9 @@ MCP 的格式扩展点集中在 `mcp.rs`：
 
 ## 9.5 状态标记（已验证 / 未验证 / 已知限制）
 
-- **已验证**：分层/事务/快照/回滚与 CLI 复用；验证平台（audit/deps/impact/validation/agent_health）与 DB v2；**真实 Mac 验收**（第一轮安装/分发/更新/回滚；第二轮 DB v1→v2、真实 Agent 版本、真实 audit/deps/impact/validate，见 [ACCEPTANCE-REPORT.md](ACCEPTANCE-REPORT.md)、[VALIDATION.md](VALIDATION.md)）；GUI（隔离 home）运行；core 82、CLI 16、前端 38（Rust 98）测试通过；真实 adapter 验收覆盖 Qwen Work / Doubao Work；真实批量采纳 396→112/111。
-- **未验证**：签名/公证（DMG 已产出）、GUI 自动化、真实 Keychain 正向写入、真实 MCP 配置写入、并发/中断/磁盘满、非 macOS。
-- **已知限制**：见上表（静态审计启发式、人工证据用户输入、MCP headers/空表、项目级安装语义、备份不可恢复、`target_within_roots` 未接入、签名/公证）。
+- **已验证**：分层/事务/快照/回滚与 CLI 复用；验证平台（audit/deps/impact/validation/agent_health）与 DB v2→v5 迁移；**真实 Mac 验收**（历史见 [VALIDATION.md](VALIDATION.md)）；GUI（隔离 home）运行（历史）；2026-12-25：Rust 264、前端 103、`collab_verify` 17/17、备份/恢复与篡改拒绝、handoff symlink 防护、计划目标白名单、崩溃恢复 staging 清理、CLI sidecar `agenthub-cli` 随 `.app` 分发、CI/OSV 审计。
+- **未验证**：签名/公证（DMG 已产出，adhoc 签名）、GUI 自动化、真实 Keychain 正向写入、真实 MCP 配置写入、磁盘满、真实 Agent MCP 客户端端到端、非 macOS。
+- **已知限制**：见上表（静态审计启发式、人工证据用户输入、MCP headers 写入配置文件时明文、项目级安装语义、未签名/公证）。
 
 ## 10. 交叉链接
 

@@ -10,7 +10,7 @@
 //!   deltas stay per-currency.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output};
 
 use agenthub_core::{AgentHub, CoreConfig};

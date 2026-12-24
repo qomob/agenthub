@@ -88,9 +88,8 @@ pub fn parse_frontmatter(text: &str) -> Result<(Value, String)> {
         .strip_prefix("---")
         .unwrap_or(body)
         .trim_start_matches(['\r', '\n']);
-    let yaml_value: serde_yaml::Value = serde_yaml::from_str(yaml)
+    let json: Value = serde_saphyr::from_str(yaml)
         .map_err(|err| Error::invalid(format!("invalid YAML frontmatter: {err}")))?;
-    let json: Value = serde_json::to_value(yaml_value)?;
     Ok((json, body.to_string()))
 }
 
@@ -140,7 +139,7 @@ pub fn read_skill_dir(path: &Path) -> Result<ParsedSkill> {
                 .map(value_to_string)
         })
         .flatten();
-    let license = manifest.get("license").map(value_to_string).flatten();
+    let license = manifest.get("license").and_then(value_to_string);
     let tags = manifest
         .get("tags")
         .and_then(Value::as_array)
@@ -390,7 +389,10 @@ pub fn extract_archive(archive: &Path, staging: &Path) -> Result<PathBuf> {
         if entry.is_dir() {
             continue;
         }
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .map_err(|err| Error::Zip(err.to_string()))?
+            .to_string();
         if name.contains('\0') {
             return Err(Error::blocked(format!(
                 "archive entry contains a NUL byte: {name}"

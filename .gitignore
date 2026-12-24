@@ -14,6 +14,7 @@ dist-ssr/
 # Tauri generated
 src-tauri/gen/
 src-tauri/target/
+src-tauri/binaries/
 
 # AgentHub local data (never commit user capability data)
 .agenthub/
@@ -29,6 +30,10 @@ src-tauri/target/
 *.log
 coverage/
 .tmp-test/
+
+# Local promotion drafts and local agent workspaces
+/docs/promotion/
+/.workbuddy/
 
 # Local reference / archive directories the user keeps next to the project (not part of AgentHub, not published)
 /skill-compiler/

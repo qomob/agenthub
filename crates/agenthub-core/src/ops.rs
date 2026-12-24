@@ -23,12 +23,33 @@ use crate::skill;
 use crate::util;
 
 /// Append a structured audit line to `<library>/logs/operations.log`.
+/// Rotate `operations.log` to `operations.log.1` once it reaches this size, so
+/// a long-lived install keeps at most ~2x this amount of JSONL audit history.
+pub const MAX_OPERATIONS_LOG_BYTES: u64 = 5 * 1024 * 1024;
+
+fn rotate_log_if_needed(path: &Path, max_bytes: u64) {
+    let oversized = fs::metadata(path)
+        .map(|meta| meta.len() >= max_bytes)
+        .unwrap_or(false);
+    if !oversized {
+        return;
+    }
+    let rotated = path.with_file_name(format!(
+        "{}.1",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    let _ = fs::remove_file(&rotated);
+    let _ = fs::rename(path, &rotated);
+}
+
 /// Secrets are never passed to this function.
 pub fn audit_log(library: &Library, event: &str, detail: serde_json::Value) {
     let dir = library.logs_dir();
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
+    let log_path = dir.join("operations.log");
+    rotate_log_if_needed(&log_path, MAX_OPERATIONS_LOG_BYTES);
     let entry = serde_json::json!({
         "ts": util::now(),
         "event": event,
@@ -36,8 +57,9 @@ pub fn audit_log(library: &Library, event: &str, detail: serde_json::Value) {
     });
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
+        .truncate(false)
         .append(true)
-        .open(dir.join("operations.log"))
+        .open(&log_path)
     {
         use std::io::Write;
         let _ = writeln!(file, "{entry}");
@@ -60,6 +82,7 @@ pub fn acquire_lock(library: &Library) -> Result<LibraryLock> {
     let path = library.root().join(".agenthub.lock");
     let file = fs::OpenOptions::new()
         .create(true)
+        .truncate(false)
         .read(true)
         .write(true)
         .open(&path)?;
@@ -87,6 +110,24 @@ pub fn current_target_hash(path: &Path) -> Option<String> {
 
 /// Default lifetime of a v3.1 approval token.
 pub const APPROVAL_TTL_MINUTES: i64 = 15;
+
+/// Deterministic staging directory name for a copy install item.
+///
+/// Recovery can therefore locate a staging directory left behind by a hard
+/// crash without trusting arbitrary paths from the database. Operation ids are
+/// UUIDs, but sanitize defensively in case a database was tampered with.
+fn staging_dir_name(operation_id: &str, index: usize) -> String {
+    let mut safe = String::new();
+    for ch in operation_id.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            safe.push(ch);
+        }
+    }
+    if safe.is_empty() {
+        safe.push_str("operation");
+    }
+    format!(".agenthub-staging-{safe}-{index}")
+}
 
 /// Compute the canonical SHA-256 of a plan. The hash covers the semantic
 /// payload only (target, action, hashes, strategy, identifiers), so UI-only
@@ -144,7 +185,9 @@ pub fn plan_digest(kind: &crate::model::OperationKind, items: &[PlanItem]) -> St
 
 /// RFC3339 timestamp `minutes` from now.
 pub fn approval_expiry_from_now(minutes: i64) -> String {
-    (chrono::Utc::now() + chrono::Duration::minutes(minutes)).to_rfc3339()
+    (time::OffsetDateTime::now_utc() + time::Duration::minutes(minutes))
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_else(|_| crate::util::now())
 }
 
 /// Cryptographically random approval token (never persisted in clear text).
@@ -163,8 +206,11 @@ pub fn approval_token_hash(token: &str) -> String {
 
 /// True when an RFC3339 timestamp is in the past.
 pub fn approval_is_expired(expires_at: &str) -> bool {
-    match chrono::DateTime::parse_from_rfc3339(expires_at) {
-        Ok(value) => value.with_timezone(&chrono::Utc) <= chrono::Utc::now(),
+    match time::OffsetDateTime::parse(
+        expires_at,
+        &time::format_description::well_known::Rfc3339,
+    ) {
+        Ok(value) => value <= time::OffsetDateTime::now_utc(),
         Err(_) => true,
     }
 }
@@ -346,8 +392,6 @@ impl<'a> Executor<'a> {
         let any_skipped = results.iter().any(|item| item.status == "skipped");
         let status = if all_ok && !any_skipped {
             OperationStatus::Success
-        } else if all_ok {
-            OperationStatus::Partial
         } else {
             OperationStatus::Partial
         };
@@ -569,7 +613,7 @@ impl<'a> Executor<'a> {
 
         let install_result = match item.strategy {
             InstallStrategy::Symlink => self.install_symlink(&source, &target),
-            InstallStrategy::Copy => self.install_copy(&source, &target),
+            InstallStrategy::Copy => self.install_copy(&source, &target, operation_id, index),
         };
         if let Err(err) = install_result {
             let _ = util::remove_path(&target);
@@ -669,12 +713,18 @@ impl<'a> Executor<'a> {
         util::atomic_symlink(&source, target)
     }
 
-    fn install_copy(&self, source: &Path, target: &Path) -> Result<()> {
+    fn install_copy(
+        &self,
+        source: &Path,
+        target: &Path,
+        operation_id: &str,
+        index: usize,
+    ) -> Result<()> {
         let parent = target
             .parent()
             .ok_or_else(|| Error::msg("target has no parent directory"))?;
         fs::create_dir_all(parent)?;
-        let staging = parent.join(format!(".agenthub-staging-{}", util::new_id()));
+        let staging = parent.join(staging_dir_name(operation_id, index));
         if let Err(err) = util::copy_dir(source, &staging) {
             let _ = util::remove_path(&staging);
             return Err(err);
@@ -1073,6 +1123,37 @@ impl<'a> Executor<'a> {
             }
         }
 
+        // Remove copy-install staging directories left behind by a hard crash
+        // (the process was killed before the rename into place and before the
+        // normal error cleanup could run). Names are deterministic from the
+        // operation id and item index, so recovery can find them without
+        // trusting arbitrary paths.
+        for (index, item) in plan.items.iter().enumerate() {
+            if item.install_kind != "skill_dir" || item.strategy != InstallStrategy::Copy {
+                continue;
+            }
+            let Some(parent) = Path::new(&item.target_path).parent() else {
+                continue;
+            };
+            let staging = parent.join(staging_dir_name(operation_id, index));
+            match fs::symlink_metadata(&staging) {
+                Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {
+                    if let Err(err) = util::remove_path(&staging) {
+                        diagnostics.push(format!(
+                            "could not remove orphan staging directory {}: {err}",
+                            staging.display()
+                        ));
+                    } else {
+                        diagnostics.push(format!(
+                            "removed orphan staging directory {}",
+                            staging.display()
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+
         let final_status = if manual {
             OperationStatus::NeedsManualRecovery
         } else {
@@ -1245,4 +1326,26 @@ impl<'a> Executor<'a> {
 /// Convenience: hash a skill directory as deployed (used by drift checks).
 pub fn deployed_hash(path: &Path) -> Option<String> {
     skill::skill_hash(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn operations_log_rotates_at_threshold() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("operations.log");
+        fs::write(&path, vec![b'x'; 64]).expect("write log");
+        rotate_log_if_needed(&path, 32);
+        assert!(!path.exists(), "oversized log must be renamed aside");
+        let rotated = dir.path().join("operations.log.1");
+        assert_eq!(fs::metadata(&rotated).expect("rotated log").len(), 64);
+
+        // Under the threshold the active log is left untouched.
+        fs::write(&path, b"small").expect("write small log");
+        rotate_log_if_needed(&path, 32);
+        assert!(path.exists());
+        assert_eq!(fs::metadata(&rotated).expect("rotated log").len(), 64);
+    }
 }

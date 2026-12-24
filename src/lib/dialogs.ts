@@ -35,9 +35,19 @@ export async function chooseFile(
   return typeof selected === 'string' ? selected : null
 }
 
+/** Open an external documentation link. Only HTTPS URLs are allowed (0.6.0). */
 export async function openExternal(url: string): Promise<void> {
   requireDesktop()
-  await openUrl(url)
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    throw new ApiError(`invalid external URL: ${url}`, 'invalid_url')
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new ApiError(`only https links can be opened: ${url}`, 'invalid_url')
+  }
+  await openUrl(parsed.toString())
 }
 
 export async function revealPath(path: string): Promise<void> {

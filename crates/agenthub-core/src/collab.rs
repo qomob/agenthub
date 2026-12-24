@@ -82,6 +82,78 @@ pub fn handoff_dir(project: &Path) -> PathBuf {
     project.join(".agenthub").join("handoffs")
 }
 
+/// Verify one path component of the handoff directory chain.
+///
+/// Returns `Ok(true)` when it exists as a real directory, `Ok(false)` when it
+/// does not exist yet, and `Err(Blocked)` when it is a symlink or a non-dir.
+fn check_handoff_dir_component(path: &Path) -> Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(Error::blocked(format!(
+                    "refusing handoff access through symlink: {}",
+                    path.display()
+                )));
+            }
+            if !meta.is_dir() {
+                return Err(Error::blocked(format!(
+                    "handoff path is not a directory: {}",
+                    path.display()
+                )));
+            }
+            Ok(true)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// Resolve `<project>/.agenthub/handoffs`, refusing symlinked components and
+/// verifying the resolved directory stays inside the canonical project root.
+/// When `create` is false and the directory does not exist, returns `Ok(None)`.
+fn handoff_dir_checked(project: &Path, create: bool) -> Result<Option<PathBuf>> {
+    let base = project.join(".agenthub");
+    if !check_handoff_dir_component(&base)? {
+        if !create {
+            return Ok(None);
+        }
+        std::fs::create_dir_all(&base)?;
+        check_handoff_dir_component(&base)?;
+    }
+    let dir = base.join("handoffs");
+    if !check_handoff_dir_component(&dir)? {
+        if !create {
+            return Ok(None);
+        }
+        std::fs::create_dir_all(&dir)?;
+        check_handoff_dir_component(&dir)?;
+    }
+    let canonical_project = std::fs::canonicalize(project)?;
+    let canonical_dir = std::fs::canonicalize(&dir)?;
+    if !canonical_dir.starts_with(&canonical_project) {
+        return Err(Error::blocked(format!(
+            "handoff directory escapes project root: {}",
+            dir.display()
+        )));
+    }
+    Ok(Some(canonical_dir))
+}
+
+/// Refuse to read or overwrite a symlinked handoff file inside an otherwise
+/// valid project directory.
+fn reject_symlinked_handoff_file(path: &Path) -> Result<()> {
+    if std::fs::symlink_metadata(path)
+        .map(|meta| meta.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err(Error::blocked(format!(
+            "refusing handoff access through symlinked file: {}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
 pub fn handoff_to_summary(handoff: &Handoff) -> HandoffSummary {
     HandoffSummary {
         id: handoff.id.clone(),
@@ -268,7 +340,11 @@ pub fn build_handoff(request: HandoffWriteRequest, existing: Option<Handoff>) ->
 
 pub fn read_handoff_file(project: &Path, id: &str) -> Result<Handoff> {
     validate_handoff_id(id)?;
-    let path = handoff_dir(project).join(format!("{id}.json"));
+    let Some(dir) = handoff_dir_checked(project, false)? else {
+        return Err(Error::not_found(format!("handoff '{id}' does not exist")));
+    };
+    let path = dir.join(format!("{id}.json"));
+    reject_symlinked_handoff_file(&path)?;
     let text = std::fs::read_to_string(&path)
         .map_err(|_| Error::not_found(format!("handoff '{id}' does not exist")))?;
     serde_json::from_str(&text)
@@ -276,7 +352,9 @@ pub fn read_handoff_file(project: &Path, id: &str) -> Result<Handoff> {
 }
 
 pub fn read_all_handoffs(project: &Path) -> Result<Vec<Handoff>> {
-    let dir = handoff_dir(project);
+    let Some(dir) = handoff_dir_checked(project, false)? else {
+        return Ok(Vec::new());
+    };
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return Ok(Vec::new());
     };
@@ -284,6 +362,13 @@ pub fn read_all_handoffs(project: &Path) -> Result<Vec<Handoff>> {
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        if entry
+            .file_type()
+            .map(|kind| kind.is_symlink())
+            .unwrap_or(true)
+        {
             continue;
         }
         let Ok(text) = std::fs::read_to_string(&path) else {
@@ -504,10 +589,12 @@ pub fn find_similar_handoffs(
 
 pub fn write_handoff_files(project: &Path, handoff: &Handoff) -> Result<()> {
     validate_handoff_id(&handoff.id)?;
-    let dir = handoff_dir(project);
-    std::fs::create_dir_all(&dir)?;
+    let dir = handoff_dir_checked(project, true)?
+        .ok_or_else(|| Error::msg("handoff directory could not be created"))?;
     let json_path = dir.join(format!("{}.json", handoff.id));
     let md_path = dir.join(format!("{}.md", handoff.id));
+    reject_symlinked_handoff_file(&json_path)?;
+    reject_symlinked_handoff_file(&md_path)?;
     let json_text = serde_json::to_string_pretty(handoff)?;
     let markdown = render_handoff_markdown(handoff);
     let previous_json = std::fs::read(&json_path).ok();
@@ -803,7 +890,7 @@ fn change_plan_payload(plan: &OperationPlan) -> Value {
         "items": plan.items.iter().map(|item| json!({
             "agentKey": item.agent_key,
             "agentName": item.agent_name,
-            "action": serde_json::to_value(&item.action).unwrap_or(Value::Null),
+            "action": serde_json::to_value(item.action).unwrap_or(Value::Null),
             "targetPath": item.target_path,
             "warnings": item.warnings,
         })).collect::<Vec<_>>(),
@@ -832,7 +919,7 @@ fn dispatch_tool(
                     "key": agent.key,
                     "name": agent.name,
                     "vendor": agent.vendor,
-                    "status": serde_json::to_value(&agent.status).unwrap_or(Value::Null),
+                    "status": serde_json::to_value(agent.status).unwrap_or(Value::Null),
                     "supportLevel": agent.support_level.as_str(),
                     "skillCount": agent.skill_count,
                     "installedSkillCount": agent.installed_skill_count,
@@ -880,7 +967,7 @@ fn dispatch_tool(
                     "installations": skill.installations.iter().map(|installation| json!({
                         "agentKey": installation.agent_key,
                         "agentName": installation.agent_name,
-                        "state": serde_json::to_value(&installation.state).unwrap_or(Value::Null),
+                        "state": serde_json::to_value(installation.state).unwrap_or(Value::Null),
                         "targetPath": installation.target_path,
                     })).collect::<Vec<_>>(),
                 }));

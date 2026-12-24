@@ -908,7 +908,8 @@ struct CliError {
     message: String,
     /// Present for the v3.1 commands; legacy commands leave it `None` so their
     /// long-standing exit code 1 / plain stderr behaviour is preserved.
-    api: Option<ApiFailure>,
+    /// Boxed so `CliResult` stays small (clippy::result_large_err).
+    api: Option<Box<ApiFailure>>,
 }
 
 impl CliError {
@@ -922,7 +923,7 @@ impl CliError {
     fn api(failure: ApiFailure) -> Self {
         CliError {
             message: failure.error.message.clone(),
-            api: Some(failure),
+            api: Some(Box::new(failure)),
         }
     }
 
@@ -1020,6 +1021,7 @@ fn main() -> std::process::ExitCode {
         Err(error) => {
             let CliError { message, api } = error;
             if let Some(failure) = api {
+                let failure = *failure;
                 if json {
                     let envelope = ApiResult::<Value>::failure(failure.error);
                     match serde_json::to_string_pretty(&envelope) {
@@ -1791,7 +1793,7 @@ fn cmd_skills_install(ctx: &Ctx, args: InstallArgs) -> CliResult<u8> {
                 .apply_operation(&plan.operation_id, args.force)?;
             if ctx.json {
                 ctx.emit_value(json!({
-                    "applied": true,
+                    "applied": applied_flag(&result),
                     "plan": serde_json::to_value(&plan)?,
                     "result": serde_json::to_value(&result)?,
                 }));
@@ -1819,7 +1821,7 @@ fn cmd_skills_uninstall(ctx: &Ctx, args: UninstallArgs) -> CliResult<u8> {
             let result = ctx.hub.apply_operation(&plan.operation_id, args.force)?;
             if ctx.json {
                 ctx.emit_value(json!({
-                    "applied": true,
+                    "applied": applied_flag(&result),
                     "plan": serde_json::to_value(&plan)?,
                     "result": serde_json::to_value(&result)?,
                 }));
@@ -2029,7 +2031,7 @@ fn cmd_skills_adopt(ctx: &Ctx, args: AdoptArgs) -> CliResult<u8> {
     })?;
     if ctx.json {
         ctx.emit_value(json!({
-            "applied": !preview,
+            "applied": !preview && result.failed.is_empty(),
             "result": serde_json::to_value(&result)?,
         }));
     } else {
@@ -2255,7 +2257,8 @@ fn cmd_skills_sync(ctx: &Ctx, args: SyncArgs) -> CliResult<u8> {
     }
     if ctx.json {
         ctx.emit_value(json!({
-            "applied": true,
+            "applied": !results.is_empty()
+                && results.iter().all(|result| result.status == OperationStatus::Success),
             "check": serde_json::to_value(&changes)?,
             "plans": applied_plans.iter().map(serde_json::to_value).collect::<Result<Vec<_>, _>>()?,
             "results": results.iter().map(serde_json::to_value).collect::<Result<Vec<_>, _>>()?,
@@ -2415,7 +2418,7 @@ fn cmd_mcp_distribute(ctx: &Ctx, args: McpDistributeArgs) -> CliResult<u8> {
             let result = ctx.hub.apply_operation(&plan.operation_id, args.force)?;
             if ctx.json {
                 ctx.emit_value(json!({
-                    "applied": true,
+                    "applied": applied_flag(&result),
                     "plan": serde_json::to_value(&plan)?,
                     "result": serde_json::to_value(&result)?,
                 }));
@@ -2461,7 +2464,7 @@ fn cmd_collab(ctx: &Ctx, command: CollabCommand) -> CliResult<u8> {
                     let result = ctx.hub.apply_operation(&plan.operation_id, args.force)?;
                     if ctx.json {
                         ctx.emit_value(json!({
-                            "applied": true,
+                            "applied": applied_flag(&result),
                             "skill": serde_json::to_value(&skill)?,
                             "plan": serde_json::to_value(&plan)?,
                             "result": serde_json::to_value(&result)?,
@@ -2548,7 +2551,7 @@ fn cmd_collab_register_mcp(ctx: &Ctx, args: &RegisterMcpArgs) -> CliResult<u8> {
             let result = ctx.hub.apply_operation(&plan.operation_id, args.force)?;
             if ctx.json {
                 ctx.emit_value(json!({
-                    "applied": true,
+                    "applied": applied_flag(&result),
                     "server": serde_json::to_value(&server)?,
                     "plan": serde_json::to_value(&plan)?,
                     "result": serde_json::to_value(&result)?,
@@ -2618,26 +2621,46 @@ fn cmd_handoff_show(ctx: &Ctx, id: &str, args: ProjectArgs) -> CliResult<u8> {
     Ok(EXIT_OK)
 }
 
+/// Retry a short mutating call briefly when another AgentHub process holds the
+/// runtime lock (same bounded budget as the MCP tool loop: 25 x 40ms).
+fn retry_on_runtime_busy<T>(
+    mut action: impl FnMut() -> agenthub_core::Result<T>,
+) -> agenthub_core::Result<T> {
+    const ATTEMPTS: usize = 25;
+    const DELAY_MS: u64 = 40;
+    let mut attempt = 0;
+    loop {
+        match action() {
+            Err(agenthub_core::Error::Blocked(message))
+                if attempt + 1 < ATTEMPTS && message.contains("runtime is busy") =>
+            {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(DELAY_MS));
+            }
+            other => return other,
+        }
+    }
+}
+
 fn cmd_handoff_new(ctx: &Ctx, args: HandoffNewArgs) -> CliResult<u8> {
     let project = resolve_project_path(args.project_args.project.as_deref());
-    let handoff = ctx.hub.handoff_write(
-        &project.to_string_lossy(),
-        HandoffWriteRequest {
-            id: args.id,
-            goal: args.goal,
-            status: args.status,
-            from_agent: args.from,
-            to_agent: args.to,
-            topic: args.topic,
-            parent_id: args.parent_id,
-            done: args.done,
-            changed_files: args.changed_files,
-            decisions: args.decisions,
-            open_questions: args.open_questions,
-            next_steps: args.next_steps,
-            verification: args.verification,
-        },
-    )?;
+    let project_str = project.to_string_lossy().to_string();
+    let request = HandoffWriteRequest {
+        id: args.id,
+        goal: args.goal,
+        status: args.status,
+        from_agent: args.from,
+        to_agent: args.to,
+        topic: args.topic,
+        parent_id: args.parent_id,
+        done: args.done,
+        changed_files: args.changed_files,
+        decisions: args.decisions,
+        open_questions: args.open_questions,
+        next_steps: args.next_steps,
+        verification: args.verification,
+    };
+    let handoff = retry_on_runtime_busy(|| ctx.hub.handoff_write(&project_str, request.clone()))?;
     let similar = ctx.hub.handoff_similar(
         &project.to_string_lossy(),
         &handoff.goal,
@@ -2798,6 +2821,12 @@ fn operation_status_exit(status: OperationStatus) -> u8 {
         OperationStatus::Failed | OperationStatus::NeedsManualRecovery => EXIT_RUNTIME,
         _ => EXIT_OK,
     }
+}
+
+/// JSON `applied` is true only when the apply operation succeeded. A partial
+/// or failed apply still returns its `result` object and non-zero exit code.
+fn applied_flag(result: &OperationResult) -> bool {
+    result.status == OperationStatus::Success
 }
 
 fn cmd_operations_preview(ctx: &Ctx, args: OperationIdArgs) -> CliResult<u8> {
@@ -3089,7 +3118,7 @@ fn parse_amount_major(text: &str, currency: &str) -> CliResult<i64> {
         .map_err(|_| CliError::invalid_input(format!("amount {text:?} is out of range")))?;
     let minor: i128 = whole_number
         .checked_mul(10i128.pow(exponent as u32))
-        .and_then(|value| value.checked_add(fraction.parse::<i128>().unwrap_or(0) as i128))
+        .and_then(|value| value.checked_add(fraction.parse::<i128>().unwrap_or(0)))
         .ok_or_else(|| CliError::invalid_input(format!("amount {text:?} is out of range")))?;
     let minor_i64 = i64::try_from(minor).map_err(|_| {
         CliError::invalid_input(format!("amount {text:?} is out of the safe integer range"))
@@ -3320,7 +3349,7 @@ fn cmd_stack_delete(ctx: &Ctx, id: &str, yes: bool) -> CliResult<u8> {
     require_yes(&format!("delete stack item {id}"), yes)?;
     api_call(ApiContext::Inspect, ctx.hub.stack_delete_item(id))?;
     if ctx.json {
-        ctx.emit_api_success(&json!({ "deleted": id }))?;
+        ctx.emit_api_success(json!({ "deleted": id }))?;
     } else {
         println!("Stack item deleted: {id}");
     }
@@ -3464,7 +3493,7 @@ fn cmd_sub_delete(ctx: &Ctx, id: &str, yes: bool) -> CliResult<u8> {
     require_yes(&format!("delete subscription {id}"), yes)?;
     api_call(ApiContext::Inspect, ctx.hub.subscription_delete(id))?;
     if ctx.json {
-        ctx.emit_api_success(&json!({ "deleted": id }))?;
+        ctx.emit_api_success(json!({ "deleted": id }))?;
     } else {
         println!("Subscription deleted: {id}");
     }

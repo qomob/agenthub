@@ -113,7 +113,7 @@ fn doctor_and_listing_commands_are_machine_readable() {
     let report = stdout_json(&doctor);
     assert_eq!(report["ok"], true);
     assert!(report["checks"].as_array().expect("checks").len() >= 4);
-    assert_eq!(report["agents"].as_array().expect("agents").len() >= 9, true);
+    assert!(report["agents"].as_array().expect("agents").len() >= 9);
     assert!(
         report["databasePath"]
             .as_str()
@@ -510,4 +510,39 @@ fn failures_exit_1_and_write_errors_to_stderr() {
         serde_json::from_slice(&json_error.stderr).expect("stderr must be JSON error");
     assert_eq!(stderr["ok"], false);
     assert!(stderr["error"].as_str().unwrap_or_default().contains("does not exist"));
+}
+
+#[test]
+fn failed_install_reports_applied_false_and_failed_status() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = FakeHome::new();
+    let imported = fixture.import();
+    let skill_id = imported["skill"]["id"].as_str().expect("skill id").to_string();
+    let skills_dir = fixture.home.join(".codex/skills");
+    fs::create_dir_all(&skills_dir).expect("skills dir");
+    fs::set_permissions(&skills_dir, fs::Permissions::from_mode(0o500))
+        .expect("make skills root read-only");
+
+    let output = cli(
+        &fixture.home,
+        &[
+            "--json",
+            "skills",
+            "install",
+            &skill_id,
+            "--agents",
+            "codex",
+            "--yes",
+        ],
+    );
+    let code = exit_code(&output);
+    let payload = stdout_json(&output);
+    fs::set_permissions(&skills_dir, fs::Permissions::from_mode(0o700))
+        .expect("restore skills root permissions");
+
+    assert_ne!(code, 0, "install into a read-only root must fail");
+    assert_eq!(payload["applied"], false, "{payload}");
+    assert_eq!(payload["result"]["status"], "failed", "{payload}");
+    assert!(!skills_dir.join("alpha").exists());
 }

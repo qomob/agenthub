@@ -71,7 +71,7 @@
 
 1. 签名/公证（Developer ID + notarization）；验证 Gatekeeper。
 2. GUI 自动化回归（Dashboard/分发/回滚点击流）与核心纯函数单元测试。
-3. MCP headers 凭据化；备份恢复；`target_within_roots` 接入。
+3. 真实 Agent（Codex/DSH/ZCode）作为 MCP 客户端端到端验证；29 个声明式适配器真机 L4 验证。
 4. 真实 profile 既有 conflicts/duplicates 的提示与清理策略。
 
 ---
@@ -208,9 +208,9 @@
 
 ## 10. 状态标记（已验证 / 未验证 / 已知限制）
 
-- **已验证**：Phase 0 调研（11 Agent 证据矩阵）；Phase 1 真实 Mac + GUI 验收 + 11 适配器 + 0.4.0 扫描发现/批量采纳（396→112/111）；Phase 2 MCP 正常路径与 env 脱敏；Phase 3 页面/构建/GUI；**Phase 4 验证平台**（DB v2、静态审计/依赖/影响/人工证据/健康状态/Agent 版本，真实 Mac validator）；core 82、CLI 16、前端 38（Rust 98）测试通过。
-- **未验证**：签名/公证（DMG 已产出）、GUI 自动化、真实 Keychain 正向、真实 MCP 配置写入、并发/中断、非 macOS；Phase 5 全部未开始。
-- **已知限制**：静态审计启发式、人工证据用户输入、MCP/凭据 unknown、headers 明文、备份恢复未实现、`target_within_roots`、签名/公证；见 §8 风险登记。
+- **已验证**：Phase 0 调研（11 Agent 证据矩阵）；Phase 1 真实 Mac + GUI 验收 + 11 适配器 + 0.4.0 扫描发现/批量采纳（396→112/111）；Phase 2 MCP 正常路径与 env 脱敏；Phase 3 页面/构建/GUI；**Phase 4 验证平台**（DB v2、静态审计/依赖/影响/人工证据/健康状态/Agent 版本，真实 Mac validator）；2026-12-25 0.6.0：Rust 264（core 82 unit + 138 integration + CLI 44）、前端 103 测试、`scripts/collab_verify.sh` 17/17、备份/恢复与篡改拒绝、handoff symlink 防护、计划目标白名单、崩溃恢复 staging 清理、CLI 随 `.app` 分发（sidecar `agenthub-cli`）、CI 与 OSV 审计。
+- **未验证**：签名/公证（DMG 已产出，当前 adhoc 签名）、GUI 自动化、真实 Keychain 正向、真实 MCP 配置写入、磁盘满、真实 Agent MCP 客户端端到端、非 macOS。
+- **已知限制**：静态审计启发式、人工证据用户输入、MCP/凭据 unknown、未签名/公证、GUI 自动化缺失；备份恢复与白名单断言已于 0.6.0 完成；见 §8 风险登记。
 
 ## 11. 交叉链接
 

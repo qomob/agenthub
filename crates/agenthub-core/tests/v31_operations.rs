@@ -253,6 +253,74 @@ fn recovery_rolls_back_own_writes_when_no_external_change() {
 }
 
 #[test]
+fn recover_removes_orphan_copy_staging_directory() {
+    let fixture = Fixture::new();
+    let (hub, capability_id) = imported_alpha(&fixture);
+    let planned = plan(&hub, &capability_id, &["codex"]);
+    let staging = fixture
+        .codex_skills()
+        .join(format!(".agenthub-staging-{}-0", planned.operation_id));
+    fs::create_dir_all(&staging).expect("staging dir");
+    fs::write(staging.join("partial.txt"), "partial").expect("staging file");
+    hub.db()
+        .conn()
+        .execute(
+            "UPDATE operations SET status = 'running' WHERE id = ?1",
+            [&planned.operation_id],
+        )
+        .expect("mark running");
+    let report = hub
+        .recover_operation(&planned.operation_id)
+        .expect("recovery runs");
+    assert_eq!(report.status, "recovered");
+    assert!(!staging.exists(), "orphan staging directory must be removed");
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|line| line.contains("removed orphan staging")),
+        "diagnostics: {:?}",
+        report.diagnostics
+    );
+    assert!(!target_for(&fixture, "codex", "alpha").exists());
+}
+
+#[test]
+fn apply_rejects_tampered_plan_target_outside_allowed_roots() {
+    let fixture = Fixture::new();
+    let (hub, capability_id) = imported_alpha(&fixture);
+    let planned = plan(&hub, &capability_id, &["codex"]);
+
+    let row = hub
+        .db()
+        .get_operation(&planned.operation_id)
+        .expect("read operation")
+        .expect("operation row");
+    let mut tampered: OperationPlan = serde_json::from_str(&row.plan).expect("plan json");
+    let outside = fixture.home.join("outside-evil");
+    tampered.items[0].target_path = outside.to_string_lossy().to_string();
+    // Recompute the stored plan hash so the whitelist assertion — not the
+    // hash check — is what rejects this plan.
+    let new_hash = agenthub_core::ops::plan_digest(&tampered.kind, &tampered.items);
+    let plan_json = serde_json::to_string(&tampered).expect("serialize plan");
+    hub.db()
+        .conn()
+        .execute(
+            "UPDATE operations SET plan = ?1, plan_hash = ?2 WHERE id = ?3",
+            (&plan_json, &new_hash, &planned.operation_id),
+        )
+        .expect("tamper plan");
+
+    let err = hub
+        .apply_operation(&planned.operation_id, false)
+        .expect_err("target outside allowed roots must be refused");
+    assert!(matches!(err, Error::Blocked(_)), "unexpected error: {err}");
+    assert!(err.to_string().contains("allowed roots"), "{err}");
+    assert!(!outside.exists(), "tampered target must never be written");
+    assert!(!target_for(&fixture, "codex", "alpha").exists());
+}
+
+#[test]
 fn adapter_evidence_is_conservative() {
     let fixture = Fixture::new();
     let hub = fixture.hub();
@@ -554,4 +622,39 @@ fn gui_and_local_approval_labels_are_distinct() {
     assert_eq!(local.caller_role, CallerRole::Local);
     let local_view = hub.get_operation(&other.operation_id).expect("view");
     assert_eq!(local_view.approved_by.as_deref(), Some("local-user"));
+}
+
+#[test]
+fn audit_events_are_pruned_to_retention_limit() {
+    let fixture = Fixture::new();
+    let hub = fixture.hub();
+    for index in 0..6 {
+        hub.db()
+            .insert_audit_event(
+                "tester",
+                &format!("test.event.{index}"),
+                None,
+                &serde_json::json!({ "n": index }),
+            )
+            .expect("insert audit event");
+    }
+    assert_eq!(hub.db().list_audit_events(100).expect("list").len(), 6);
+    assert_eq!(hub.db().prune_audit_events(3).expect("prune"), 3);
+    let kept = hub.db().list_audit_events(100).expect("list");
+    assert_eq!(kept.len(), 3);
+    assert!(
+        kept.iter().all(|row| row.event_key != "test.event.0" && row.event_key != "test.event.1" && row.event_key != "test.event.2"),
+        "oldest events must be the ones pruned: {:?}",
+        kept.iter().map(|row| &row.event_key).collect::<Vec<_>>()
+    );
+    // Inserting new events continues to keep the table at the retention cap.
+    hub.db()
+        .insert_audit_event("tester", "test.event.after", None, &serde_json::json!({}))
+        .expect("insert after prune");
+    assert!(hub
+        .db()
+        .list_audit_events(100)
+        .expect("list")
+        .iter()
+        .any(|row| row.event_key == "test.event.after"));
 }

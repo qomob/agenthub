@@ -206,7 +206,7 @@ for key in stack.item.upsert stack.item.confirm stack.merge stack.item.delete su
   echo "$AUDIT_KEYS" | grep -q "^$key$" && ok "audit: $key recorded" || bad "audit: $key missing"
 done
 UV="$(sqlite3 "$DB" "PRAGMA user_version" 2>/dev/null)"
-[ "$UV" = "4" ] && ok "schema: fixture db migrated to user_version 4" || bad "schema: user_version=$UV"
+[ "$UV" = "5" ] && ok "schema: fixture db migrated to user_version 5" || bad "schema: user_version=$UV"
 FKOK="$(sqlite3 "$DB" "PRAGMA foreign_key_check" 2>/dev/null | wc -l | tr -d ' ')"
 [ "$FKOK" = "0" ] && ok "schema: foreign_key_check clean" || bad "schema: foreign_key_check rows=$FKOK"
 
