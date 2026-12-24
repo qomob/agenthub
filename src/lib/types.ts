@@ -95,6 +95,8 @@ export interface McpTarget {
   notes: string[]
 }
 
+export type SupportLevel = 'l0' | 'l1' | 'l2' | 'l3' | 'l4'
+
 export interface AgentView {
   id: string
   key: string
@@ -112,6 +114,8 @@ export interface AgentView {
   mcpTargets: McpTarget[]
   pluginSupport: PluginSupport
   symlinkSupport: SymlinkSupport
+  /** Declared capability level: l0 detect · l1 scan · l2 deploy · l3 MCP · l4 verified. */
+  supportLevel: SupportLevel
   notes: string[]
   skillCount: number
   installedSkillCount: number
@@ -883,6 +887,14 @@ export interface ValidationRun {
   evidence: string
   actor: string
   createdAt: string
+  /** Cross-agent verification provenance (L3). */
+  verifierAgentId: string | null
+  verifierAgentKey: string | null
+  verifierAgentName: string | null
+  verifierAgentVersion: string | null
+  verifierRole: string
+  /** True when the verifier agent upgraded after the evidence was recorded. */
+  stale: boolean
 }
 
 export interface ValidationRequest {
@@ -894,6 +906,10 @@ export interface ValidationRequest {
   caseName: string
   notes: string | null
   evidence: string | null
+  /** Optional cross-agent verifier (agent id). */
+  verifierAgentId?: string | null
+  /** implemented | reviewed | tested | verified */
+  verifierRole?: string | null
 }
 
 export interface CapabilityHealth {
@@ -938,6 +954,8 @@ export interface AgentHealth {
   versionChanged: boolean
   versionChangedAt: string | null
   pathsOk: boolean
+  /** Passed validation evidence recorded with this agent as verifier that is now stale. */
+  staleValidationCount: number
   notes: string[]
   checkedAt: string
 }
@@ -1188,6 +1206,65 @@ export interface OptimizerReport {
 export interface OptimizerSettings {
   costThresholdsMinor: Record<string, number>
   renewalWindowDays: number | null
+}
+
+// ---------------------------------------------------------------------------
+// Collaboration layer (L2): cross-agent handoff notes
+// ---------------------------------------------------------------------------
+
+export interface Handoff {
+  id: string
+  goal: string
+  status: string
+  fromAgent: string
+  toAgent: string | null
+  fromAgentVersion: string | null
+  topic: string | null
+  parentId: string | null
+  done: string[]
+  changedFiles: string[]
+  decisions: string[]
+  openQuestions: string[]
+  nextSteps: string[]
+  verification: string[]
+  createdAt: string
+  updatedAt: string
+}
+
+export interface HandoffSummary {
+  id: string
+  goal: string
+  status: string
+  fromAgent: string
+  toAgent: string | null
+  topic: string | null
+  parentId: string | null
+  updatedAt: string
+}
+
+export interface HandoffListFilter {
+  status?: string | null
+  fromAgent?: string | null
+  toAgent?: string | null
+  topic?: string | null
+  query?: string | null
+  limit?: number | null
+}
+
+export interface HandoffWriteRequest {
+  id?: string | null
+  goal: string
+  status?: string | null
+  fromAgent: string
+  toAgent?: string | null
+  topic?: string | null
+  parentId?: string | null
+  done?: string[]
+  changedFiles?: string[]
+  decisions?: string[]
+  openQuestions?: string[]
+  nextSteps?: string[]
+  verification?: string[]
 }
 
 export type ScenarioAction =

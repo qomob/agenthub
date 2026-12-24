@@ -736,6 +736,16 @@ export const en: typeof zh = {
     noNotes: 'No notes',
     symlinkSupport: 'Symlink support',
     pluginSupport: 'Plugin support',
+    supportLevel: 'Support level',
+    supportLevelHint:
+      'L0 detect · L1 scan · L2 deploy skills · L3 MCP · L4 verified on a real host; declarative adapters stay at or below L3 until real-host evidence exists',
+    supportLevels: {
+      l0: 'L0 Detect',
+      l1: 'L1 Scan',
+      l2: 'L2 Deploy skills',
+      l3: 'L3 MCP',
+      l4: 'L4 Verified',
+    },
     vendor: 'Vendor',
     adapter: 'Adapter',
     status: 'Status',

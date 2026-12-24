@@ -202,6 +202,8 @@ fn mutating_entry_points_respect_the_runtime_lock() {
             case_name: "case".to_string(),
             notes: None,
             evidence: None,
+            verifier_agent_id: None,
+            verifier_role: None,
         }),
     );
 
@@ -217,6 +219,8 @@ fn mutating_entry_points_respect_the_runtime_lock() {
             case_name: "case".to_string(),
             notes: None,
             evidence: None,
+            verifier_agent_id: None,
+            verifier_role: None,
         })
         .expect_err("unknown capability still fails");
     assert!(

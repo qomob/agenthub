@@ -12,7 +12,8 @@ use super::{
     find_app, home_dir, AgentAdapter, Detection, McpTargetSpec,
 };
 use crate::model::{
-    AgentStatus, DiscoveredPlugin, McpTransport, PluginSupport, Scope, SymlinkSupport,
+    AgentStatus, DiscoveredPlugin, McpTransport, PluginSupport, Scope, SupportLevel,
+    SymlinkSupport,
 };
 
 pub fn suite_version() -> &'static str {
@@ -20,7 +21,7 @@ pub fn suite_version() -> &'static str {
 }
 
 pub fn all_adapters() -> Vec<Box<dyn AgentAdapter>> {
-    vec![
+    let mut adapters: Vec<Box<dyn AgentAdapter>> = vec![
         Box::new(CodexAdapter),
         Box::new(ChatGptAdapter),
         Box::new(TraeAdapter),
@@ -32,7 +33,9 @@ pub fn all_adapters() -> Vec<Box<dyn AgentAdapter>> {
         Box::new(CursorAdapter),
         Box::new(QwenWorkAdapter),
         Box::new(DoubaoWorkAdapter),
-    ]
+    ];
+    adapters.extend(super::declarative::declarative_adapters());
+    adapters
 }
 
 pub fn find_adapter(key: &str) -> Option<Box<dyn AgentAdapter>> {
@@ -101,6 +104,9 @@ impl AgentAdapter for CodexAdapter {
     }
     fn plugin_support(&self) -> PluginSupport {
         PluginSupport::FileManaged
+    }
+    fn support_level(&self) -> SupportLevel {
+        SupportLevel::L4
     }
     fn official_url(&self) -> Option<&'static str> {
         Some("https://developers.openai.com/codex/")
@@ -208,6 +214,9 @@ impl AgentAdapter for ChatGptAdapter {
     fn plugin_support(&self) -> PluginSupport {
         PluginSupport::ManualOnly
     }
+    fn support_level(&self) -> SupportLevel {
+        SupportLevel::L0
+    }
     fn official_url(&self) -> Option<&'static str> {
         Some("https://chatgpt.com/apps")
     }
@@ -270,6 +279,9 @@ impl AgentAdapter for TraeAdapter {
     }
     fn plugin_support(&self) -> PluginSupport {
         PluginSupport::DiscoveryOnly
+    }
+    fn support_level(&self) -> SupportLevel {
+        SupportLevel::L3
     }
     fn official_url(&self) -> Option<&'static str> {
         Some("https://docs.trae.ai/")
@@ -344,6 +356,9 @@ impl AgentAdapter for TraeCnAdapter {
     }
     fn plugin_support(&self) -> PluginSupport {
         PluginSupport::DiscoveryOnly
+    }
+    fn support_level(&self) -> SupportLevel {
+        SupportLevel::L4
     }
     fn official_url(&self) -> Option<&'static str> {
         Some("https://docs.trae.cn/")
@@ -521,6 +536,9 @@ impl AgentAdapter for ZCodeAdapter {
     fn plugin_support(&self) -> PluginSupport {
         PluginSupport::Unverified
     }
+    fn support_level(&self) -> SupportLevel {
+        SupportLevel::L4
+    }
     fn official_url(&self) -> Option<&'static str> {
         Some("https://zcode.z.ai/")
     }
@@ -601,6 +619,9 @@ impl AgentAdapter for WorkBuddyAdapter {
     }
     fn plugin_support(&self) -> PluginSupport {
         PluginSupport::DiscoveryOnly
+    }
+    fn support_level(&self) -> SupportLevel {
+        SupportLevel::L4
     }
     fn official_url(&self) -> Option<&'static str> {
         Some("https://www.workbuddy.cn/")
@@ -724,6 +745,9 @@ impl AgentAdapter for DshAdapter {
     fn plugin_support(&self) -> PluginSupport {
         PluginSupport::DiscoveryOnly
     }
+    fn support_level(&self) -> SupportLevel {
+        SupportLevel::L4
+    }
     fn official_url(&self) -> Option<&'static str> {
         Some("https://github.com/deepseek-ai")
     }
@@ -810,8 +834,14 @@ impl AgentAdapter for ClaudeCodeAdapter {
     fn plugin_support(&self) -> PluginSupport {
         PluginSupport::DiscoveryOnly
     }
+    fn support_level(&self) -> SupportLevel {
+        SupportLevel::L3
+    }
     fn official_url(&self) -> Option<&'static str> {
         Some("https://docs.anthropic.com/en/docs/claude-code")
+    }
+    fn requires_restart_note(&self) -> Option<&'static str> {
+        Some("Start a new Claude Code session after changing skills or MCP servers.")
     }
 
     fn detect(&self, home: &Path) -> Detection {
@@ -828,12 +858,14 @@ impl AgentAdapter for ClaudeCodeAdapter {
             return Detection::not_installed(vec!["~/.claude was not found.".to_string()]);
         }
         Detection {
-            status: AgentStatus::VerificationRequired,
+            status: AgentStatus::Installed,
             app_path: None,
             home_path: Some(config),
             evidence,
             notes: vec![
-                "Reserved adapter: skills and MCP discovery are implemented, installation is marked Verification Required."
+                "User skills live in ~/.claude/skills; project skills live in <project>/.claude/skills."
+                    .to_string(),
+                "MCP servers live in ~/.claude.json (mcpServers); project MCP servers live in <project>/.mcp.json."
                     .to_string(),
             ],
         }
@@ -849,12 +881,27 @@ impl AgentAdapter for ClaudeCodeAdapter {
             format: "json:mcpServers",
             scope: Scope::Global,
             transports: vec![McpTransport::Stdio, McpTransport::Http],
-            notes: vec!["Reserved adapter, Verification Required.".to_string()],
+            notes: vec![
+                "Claude Code user-scope MCP servers live in ~/.claude.json (top-level mcpServers)."
+                    .to_string(),
+            ],
         }]
     }
 
     fn project_skill_roots(&self, project: &Path) -> Vec<PathBuf> {
-        vec![project.join(".claude/skills")]
+        vec![project.join(".claude/skills"), project.join(".agents/skills")]
+    }
+
+    fn project_mcp_target_specs(&self, project: &Path) -> Vec<McpTargetSpec> {
+        vec![McpTargetSpec {
+            path: project.join(".mcp.json"),
+            format: "json:mcpServers",
+            scope: Scope::Project,
+            transports: vec![McpTransport::Stdio, McpTransport::Http],
+            notes: vec![
+                "Claude Code project-scope MCP servers live in <project>/.mcp.json.".to_string(),
+            ],
+        }]
     }
 }
 
@@ -883,8 +930,14 @@ impl AgentAdapter for CursorAdapter {
     fn plugin_support(&self) -> PluginSupport {
         PluginSupport::Unverified
     }
+    fn support_level(&self) -> SupportLevel {
+        SupportLevel::L3
+    }
     fn official_url(&self) -> Option<&'static str> {
         Some("https://docs.cursor.com/")
+    }
+    fn requires_restart_note(&self) -> Option<&'static str> {
+        Some("Reload the Cursor window after changing skills or MCP servers.")
     }
 
     fn detect(&self, home: &Path) -> Detection {
@@ -901,15 +954,24 @@ impl AgentAdapter for CursorAdapter {
             evidence.push(app.to_string_lossy().to_string());
         }
         Detection {
-            status: AgentStatus::VerificationRequired,
+            status: AgentStatus::Installed,
             app_path: app,
             home_path: if config.is_dir() { Some(config) } else { None },
             evidence,
-            notes: vec!["Reserved adapter, skill installation not verified.".to_string()],
+            notes: vec![
+                "User skills live in ~/.cursor/skills; project skills live in <project>/.cursor/skills."
+                    .to_string(),
+                "MCP servers live in ~/.cursor/mcp.json; project MCP servers live in <project>/.cursor/mcp.json."
+                    .to_string(),
+            ],
         }
     }
 
     fn skill_roots(&self, home: &Path) -> Vec<PathBuf> {
+        vec![home_dir(home, ".cursor/skills"), home_dir(home, ".agents/skills")]
+    }
+
+    fn install_roots(&self, home: &Path) -> Vec<PathBuf> {
         vec![home_dir(home, ".cursor/skills")]
     }
 
@@ -919,7 +981,21 @@ impl AgentAdapter for CursorAdapter {
             format: "json:mcpServers",
             scope: Scope::Global,
             transports: vec![McpTransport::Stdio, McpTransport::Http],
-            notes: vec!["Reserved adapter, Verification Required.".to_string()],
+            notes: vec!["Cursor global MCP config (top-level mcpServers).".to_string()],
+        }]
+    }
+
+    fn project_skill_roots(&self, project: &Path) -> Vec<PathBuf> {
+        vec![project.join(".cursor/skills"), project.join(".agents/skills")]
+    }
+
+    fn project_mcp_target_specs(&self, project: &Path) -> Vec<McpTargetSpec> {
+        vec![McpTargetSpec {
+            path: project.join(".cursor/mcp.json"),
+            format: "json:mcpServers",
+            scope: Scope::Project,
+            transports: vec![McpTransport::Stdio, McpTransport::Http],
+            notes: vec!["Cursor project MCP config (top-level mcpServers).".to_string()],
         }]
     }
 }
@@ -953,6 +1029,9 @@ impl AgentAdapter for QwenWorkAdapter {
     }
     fn plugin_support(&self) -> PluginSupport {
         PluginSupport::FileManaged
+    }
+    fn support_level(&self) -> SupportLevel {
+        SupportLevel::L4
     }
     fn official_url(&self) -> Option<&'static str> {
         Some("https://qwenwork.cn/")
@@ -1087,6 +1166,9 @@ impl AgentAdapter for DoubaoWorkAdapter {
     }
     fn plugin_support(&self) -> PluginSupport {
         PluginSupport::ManualOnly
+    }
+    fn support_level(&self) -> SupportLevel {
+        SupportLevel::L1
     }
     fn official_url(&self) -> Option<&'static str> {
         Some("https://www.doubao.com/")

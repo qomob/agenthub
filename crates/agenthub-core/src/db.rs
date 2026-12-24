@@ -379,6 +379,30 @@ INSERT OR IGNORE INTO schema_migrations(version, checksum, applied_at)
   VALUES (4, 'my-ai-stack-v1', datetime('now'));
 "#;
 
+/// SCHEMA_V5 (L3 collaboration layer): cross-agent verification provenance on
+/// `validation_runs`. Columns are added idempotently via `V5_VALIDATION_COLUMNS`;
+/// existing v4 rows keep `verifier_role = 'verified'` and NULL verifier agent.
+const SCHEMA_V5: &str = r#"
+CREATE INDEX IF NOT EXISTS idx_validations_verifier ON validation_runs(verifier_agent_id);
+INSERT OR IGNORE INTO schema_migrations(version, checksum, applied_at)
+  VALUES (5, 'collab-verifier-v1', datetime('now'));
+"#;
+
+const V5_VALIDATION_COLUMNS: &[(&str, &str)] = &[
+    (
+        "verifier_agent_id",
+        "ALTER TABLE validation_runs ADD COLUMN verifier_agent_id TEXT",
+    ),
+    (
+        "verifier_agent_version",
+        "ALTER TABLE validation_runs ADD COLUMN verifier_agent_version TEXT",
+    ),
+    (
+        "verifier_role",
+        "ALTER TABLE validation_runs ADD COLUMN verifier_role TEXT NOT NULL DEFAULT 'verified'",
+    ),
+];
+
 /// `operations` columns added by v3. `ALTER TABLE ADD COLUMN` is not
 /// idempotent, so each is applied only when absent (supports downgrade tests
 /// and interrupted migrations).
@@ -749,6 +773,33 @@ impl Database {
             if !integrity.ok {
                 return Err(Error::Verification(format!(
                     "database integrity check failed after v4 migration: {}",
+                    integrity.details.join("; ")
+                )));
+            }
+        }
+        let version: i64 = self
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version < 5 {
+            self.backup_before_migration(version, 5)?;
+            let tx = self.conn.unchecked_transaction()?;
+            for (column, ddl) in V5_VALIDATION_COLUMNS {
+                let exists = tx
+                    .prepare("PRAGMA table_info(validation_runs)")?
+                    .query_map([], |row| row.get::<_, String>(1))?
+                    .flatten()
+                    .any(|name| name == *column);
+                if !exists {
+                    tx.execute_batch(ddl)?;
+                }
+            }
+            tx.execute_batch(SCHEMA_V5)?;
+            tx.pragma_update(None, "user_version", 5)?;
+            tx.commit()?;
+            let integrity = self.integrity_check()?;
+            if !integrity.ok {
+                return Err(Error::Verification(format!(
+                    "database integrity check failed after v5 migration: {}",
                     integrity.details.join("; ")
                 )));
             }
@@ -2146,6 +2197,9 @@ pub struct ValidationRow {
     pub notes: String,
     pub evidence: String,
     pub created_at: String,
+    pub verifier_agent_id: Option<String>,
+    pub verifier_agent_version: Option<String>,
+    pub verifier_role: String,
 }
 
 #[derive(Debug, Clone)]
@@ -2330,8 +2384,8 @@ impl Database {
 
     pub fn insert_validation_run(&self, row: &ValidationRow) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO validation_runs (id, capability_id, version_id, agent_id, kind, status, case_name, notes, evidence, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT INTO validation_runs (id, capability_id, version_id, agent_id, kind, status, case_name, notes, evidence, created_at, verifier_agent_id, verifier_agent_version, verifier_role)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 row.id,
                 row.capability_id,
@@ -2342,7 +2396,10 @@ impl Database {
                 row.case_name,
                 row.notes,
                 row.evidence,
-                row.created_at
+                row.created_at,
+                row.verifier_agent_id,
+                row.verifier_agent_version,
+                row.verifier_role
             ],
         )?;
         Ok(())
@@ -2350,7 +2407,7 @@ impl Database {
 
     pub fn list_validation_runs(&self, capability_id: &str, limit: usize) -> Result<Vec<ValidationRow>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, capability_id, version_id, agent_id, kind, status, case_name, notes, evidence, created_at
+            "SELECT id, capability_id, version_id, agent_id, kind, status, case_name, notes, evidence, created_at, verifier_agent_id, verifier_agent_version, verifier_role
              FROM validation_runs WHERE capability_id = ?1 ORDER BY created_at DESC LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![capability_id, limit as i64], |row| {
@@ -2365,6 +2422,9 @@ impl Database {
                 notes: row.get(7)?,
                 evidence: row.get(8)?,
                 created_at: row.get(9)?,
+                verifier_agent_id: row.get(10)?,
+                verifier_agent_version: row.get(11)?,
+                verifier_role: row.get(12)?,
             })
         })?;
         let mut out = Vec::new();
@@ -2372,6 +2432,30 @@ impl Database {
             out.push(row?);
         }
         Ok(out)
+    }
+
+    /// Passed validation evidence whose recorded verifier version differs from
+    /// the verifier agent's current version, i.e. evidence that must be
+    /// re-validated after an agent upgrade. Returns 0 when the current version
+    /// is unknown (never guess staleness).
+    pub fn count_stale_validations_for_verifier(
+        &self,
+        verifier_agent_id: &str,
+        current_version: Option<&str>,
+    ) -> Result<usize> {
+        let Some(current) = current_version.filter(|version| !version.trim().is_empty()) else {
+            return Ok(0);
+        };
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM validation_runs
+             WHERE verifier_agent_id = ?1 AND status = 'passed'
+               AND verifier_agent_version IS NOT NULL
+               AND verifier_agent_version <> ''
+               AND verifier_agent_version <> ?2",
+            params![verifier_agent_id, current],
+            |row| row.get(0),
+        )?;
+        Ok(count as usize)
     }
 
     /// Record a detected agent version, keeping history. Returns the row written

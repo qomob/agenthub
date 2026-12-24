@@ -31,6 +31,7 @@ function agent(overrides: Partial<AgentView> = {}): AgentView {
     mcpTargets: [],
     pluginSupport: 'discovery_only',
     symlinkSupport: 'unverified',
+    supportLevel: 'l3',
     notes: [],
     skillCount: 0,
     installedSkillCount: 0,

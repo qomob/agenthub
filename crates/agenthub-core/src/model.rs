@@ -88,6 +88,37 @@ pub enum SymlinkSupport {
     Unverified,
 }
 
+/// Capability level an adapter declares for an agent.
+///
+/// L0 detect only · L1 read/scan skills · L2 deploy skills · L3 MCP config ·
+/// L4 verified on a real host (capability + evidence). A higher level implies
+/// the previous one; MCP absence is reported separately by `mcp_targets`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum SupportLevel {
+    #[serde(rename = "l0")]
+    L0,
+    #[serde(rename = "l1")]
+    L1,
+    #[serde(rename = "l2")]
+    L2,
+    #[serde(rename = "l3")]
+    L3,
+    #[serde(rename = "l4")]
+    L4,
+}
+
+impl SupportLevel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SupportLevel::L0 => "l0",
+            SupportLevel::L1 => "l1",
+            SupportLevel::L2 => "l2",
+            SupportLevel::L3 => "l3",
+            SupportLevel::L4 => "l4",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginSupport {
@@ -249,6 +280,8 @@ pub struct AgentView {
     pub mcp_targets: Vec<McpTarget>,
     pub plugin_support: PluginSupport,
     pub symlink_support: SymlinkSupport,
+    /// Declared support level (L0–L4) for this adapter.
+    pub support_level: SupportLevel,
     pub notes: Vec<String>,
     pub skill_count: usize,
     pub installed_skill_count: usize,
@@ -1358,6 +1391,29 @@ pub struct ValidationRun {
     pub evidence: String,
     pub actor: String,
     pub created_at: String,
+    // -- cross-agent verification (L3 collaboration layer) ----------------
+    /// Agent that produced the verification evidence (may differ from the
+    /// target agent this validation is about).
+    #[serde(default)]
+    pub verifier_agent_id: Option<String>,
+    #[serde(default)]
+    pub verifier_agent_key: Option<String>,
+    #[serde(default)]
+    pub verifier_agent_name: Option<String>,
+    /// Verifier agent version captured when the evidence was recorded.
+    #[serde(default)]
+    pub verifier_agent_version: Option<String>,
+    /// implemented | reviewed | tested | verified
+    #[serde(default = "default_verifier_role")]
+    pub verifier_role: String,
+    /// True when the verifier agent's version changed after the evidence was
+    /// recorded (computed on read; never persisted).
+    #[serde(default)]
+    pub stale: bool,
+}
+
+fn default_verifier_role() -> String {
+    "verified".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1372,6 +1428,12 @@ pub struct ValidationRequest {
     pub case_name: String,
     pub notes: Option<String>,
     pub evidence: Option<String>,
+    /// Cross-agent verifier (optional). Omit for a human/agent-neutral check.
+    #[serde(default)]
+    pub verifier_agent_id: Option<String>,
+    /// implemented | reviewed | tested | verified (defaults to verified).
+    #[serde(default)]
+    pub verifier_role: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1424,6 +1486,10 @@ pub struct AgentHealth {
     pub version_changed: bool,
     pub version_changed_at: Option<String>,
     pub paths_ok: bool,
+    /// Passed validation evidence recorded with this agent as verifier whose
+    /// verifier version no longer matches the agent's current version.
+    #[serde(default)]
+    pub stale_validation_count: usize,
     pub notes: Vec<String>,
     pub checked_at: String,
 }
@@ -1433,6 +1499,105 @@ pub struct AgentHealth {
 pub struct AgentHealthReport {
     pub checked_at: String,
     pub agents: Vec<AgentHealth>,
+}
+
+/// A portable, file-backed handoff between two agents (L2 collaboration).
+/// Stored under `<project>/.agenthub/handoffs/<id>.json` plus a rendered `.md`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Handoff {
+    pub id: String,
+    pub goal: String,
+    /// in_progress | blocked | ready_for_review | done
+    pub status: String,
+    pub from_agent: String,
+    pub to_agent: Option<String>,
+    #[serde(default)]
+    pub from_agent_version: Option<String>,
+    /// Optional task-line label grouping handoffs that share one context.
+    #[serde(default)]
+    pub topic: Option<String>,
+    /// Optional previous handoff id in the same task line.
+    #[serde(default)]
+    pub parent_id: Option<String>,
+    #[serde(default)]
+    pub done: Vec<String>,
+    #[serde(default)]
+    pub changed_files: Vec<String>,
+    #[serde(default)]
+    pub decisions: Vec<String>,
+    #[serde(default)]
+    pub open_questions: Vec<String>,
+    #[serde(default)]
+    pub next_steps: Vec<String>,
+    #[serde(default)]
+    pub verification: Vec<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Request to create (no `id`) or update (with `id`) a handoff record.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffWriteRequest {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub goal: String,
+    #[serde(default)]
+    pub status: Option<String>,
+    pub from_agent: String,
+    #[serde(default)]
+    pub to_agent: Option<String>,
+    /// Task-line label; inherited from the parent handoff when omitted.
+    #[serde(default)]
+    pub topic: Option<String>,
+    /// Previous handoff id in the same task line (must exist in the project).
+    #[serde(default)]
+    pub parent_id: Option<String>,
+    #[serde(default)]
+    pub done: Vec<String>,
+    #[serde(default)]
+    pub changed_files: Vec<String>,
+    #[serde(default)]
+    pub decisions: Vec<String>,
+    #[serde(default)]
+    pub open_questions: Vec<String>,
+    #[serde(default)]
+    pub next_steps: Vec<String>,
+    #[serde(default)]
+    pub verification: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffSummary {
+    pub id: String,
+    pub goal: String,
+    pub status: String,
+    pub from_agent: String,
+    pub to_agent: Option<String>,
+    pub topic: Option<String>,
+    pub parent_id: Option<String>,
+    pub updated_at: String,
+}
+
+/// Optional filters for listing handoffs in a registered project.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffListFilter {
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub from_agent: Option<String>,
+    #[serde(default)]
+    pub to_agent: Option<String>,
+    #[serde(default)]
+    pub topic: Option<String>,
+    /// Case-insensitive substring over id, goal, topic and agent names.
+    #[serde(default)]
+    pub query: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

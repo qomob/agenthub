@@ -425,6 +425,7 @@ impl AgentHub {
                 mcp_targets,
                 plugin_support: adapter.plugin_support(),
                 symlink_support: adapter.symlink_support(),
+                support_level: adapter.support_level(),
                 notes: detection.notes,
                 skill_count: scan_rows
                     .iter()
@@ -2832,6 +2833,21 @@ impl AgentHub {
                 Some(agent_id) => self.db.get_agent(agent_id)?,
                 None => None,
             };
+            let verifier_agent = match &row.verifier_agent_id {
+                Some(agent_id) => self.db.get_agent(agent_id)?,
+                None => None,
+            };
+            // Stale = the verifier agent's current version no longer matches
+            // the version captured when the evidence was recorded.
+            let stale = match (&row.verifier_agent_id, &row.verifier_agent_version) {
+                (Some(agent_id), Some(recorded)) if !recorded.trim().is_empty() => {
+                    match self.db.latest_agent_version(agent_id)?.and_then(|row| row.version) {
+                        Some(current) if !current.trim().is_empty() => current != *recorded,
+                        _ => false,
+                    }
+                }
+                _ => false,
+            };
             out.push(ValidationRun {
                 id: row.id,
                 capability_id: row.capability_id,
@@ -2847,6 +2863,16 @@ impl AgentHub {
                 evidence: row.evidence,
                 actor: "user".to_string(),
                 created_at: row.created_at,
+                verifier_agent_id: row.verifier_agent_id,
+                verifier_agent_key: verifier_agent.as_ref().map(|agent| agent.key.clone()),
+                verifier_agent_name: verifier_agent.map(|agent| agent.name),
+                verifier_agent_version: row.verifier_agent_version,
+                verifier_role: if row.verifier_role.trim().is_empty() {
+                    "verified".to_string()
+                } else {
+                    row.verifier_role
+                },
+                stale,
             });
         }
         Ok(out)
@@ -2875,7 +2901,31 @@ impl AgentHub {
         if !["manual", "static", "environment", "regression"].contains(&kind.as_str()) {
             return Err(Error::msg("invalid validation kind"));
         }
+        let verifier_role = request
+            .verifier_role
+            .clone()
+            .unwrap_or_else(|| "verified".to_string());
+        if !crate::collab::VERIFIER_ROLES.contains(&verifier_role.as_str()) {
+            return Err(Error::msg(format!(
+                "verifier role must be one of {}",
+                crate::collab::VERIFIER_ROLES.join(", ")
+            )));
+        }
+        let verifier_version = match &request.verifier_agent_id {
+            Some(agent_id) => {
+                let agent = self
+                    .db
+                    .get_agent(agent_id)?
+                    .ok_or_else(|| Error::not_found("verifier agent does not exist"))?;
+                let _ = agent;
+                self.db
+                    .latest_agent_version(agent_id)?
+                    .and_then(|row| row.version)
+            }
+            None => None,
+        };
         let id = util::new_id();
+        let created_at = util::now();
         self.db.insert_validation_run(&crate::db::ValidationRow {
             id: id.clone(),
             capability_id: capability.id.clone(),
@@ -2886,7 +2936,10 @@ impl AgentHub {
             case_name: request.case_name.clone(),
             notes: request.notes.clone().unwrap_or_default(),
             evidence: request.evidence.clone().unwrap_or_default(),
-            created_at: util::now(),
+            created_at: created_at.clone(),
+            verifier_agent_id: request.verifier_agent_id.clone(),
+            verifier_agent_version: verifier_version.clone(),
+            verifier_role: verifier_role.clone(),
         })?;
         crate::ops::audit_log(
             &self.library()?,
@@ -2895,6 +2948,9 @@ impl AgentHub {
                 "capabilityId": capability.id,
                 "version": version.version_label,
                 "agentId": request.agent_id,
+                "verifierAgentId": request.verifier_agent_id,
+                "verifierRole": verifier_role,
+                "verifierVersion": verifier_version,
                 "status": request.status,
                 "case": request.case_name,
             }),
@@ -2905,6 +2961,16 @@ impl AgentHub {
                     .db
                     .get_agent(agent_id)?
                     .ok_or_else(|| Error::not_found("agent does not exist"))?;
+                (Some(agent.key), Some(agent.name))
+            }
+            None => (None, None),
+        };
+        let (verifier_agent_key, verifier_agent_name) = match &request.verifier_agent_id {
+            Some(agent_id) => {
+                let agent = self
+                    .db
+                    .get_agent(agent_id)?
+                    .ok_or_else(|| Error::not_found("verifier agent does not exist"))?;
                 (Some(agent.key), Some(agent.name))
             }
             None => (None, None),
@@ -2923,7 +2989,13 @@ impl AgentHub {
             notes: request.notes.unwrap_or_default(),
             evidence: request.evidence.unwrap_or_default(),
             actor: "user".to_string(),
-            created_at: util::now(),
+            created_at,
+            verifier_agent_id: request.verifier_agent_id,
+            verifier_agent_key,
+            verifier_agent_name,
+            verifier_agent_version: verifier_version,
+            verifier_role,
+            stale: false,
         })
     }
 
@@ -3210,6 +3282,16 @@ impl AgentHub {
                     ));
                 }
             }
+            let stale_validation_count = self.db.count_stale_validations_for_verifier(
+                &agent.id,
+                latest.as_ref().and_then(|row| row.version.as_deref()),
+            )?;
+            if stale_validation_count > 0 {
+                notes.push(format!(
+                    "{} passed validation record(s) were produced with a different {} version; re-validate.",
+                    stale_validation_count, agent.name
+                ));
+            }
             if agent
                 .skill_roots
                 .iter()
@@ -3234,6 +3316,7 @@ impl AgentHub {
                     .iter()
                     .any(|root| root.exists)
                     || agent.mcp_targets.iter().any(|target| target.exists),
+                stale_validation_count,
                 notes,
                 checked_at: latest
                     .as_ref()
@@ -3245,6 +3328,117 @@ impl AgentHub {
             checked_at: util::now(),
             agents: out,
         })
+    }
+
+    // -- collaboration layer (L1–L3) ---------------------------------------
+
+    /// Record one tool call from the local MCP endpoint. Best-effort for read
+    /// tools: holds the runtime lock because it writes the audit table, and
+    /// returns Blocked when another mutating process owns the lock.
+    pub fn collab_audit_tool(&self, tool: &str, ok: bool) -> Result<()> {
+        let mut last_error = None;
+        for attempt in 0..10 {
+            match self.runtime_guard() {
+                Ok(_runtime) => {
+                    return self.db.insert_audit_event(
+                        "agent",
+                        "collab.tool.call",
+                        None,
+                        &serde_json::json!({ "tool": tool, "ok": ok }),
+                    );
+                }
+                Err(err) => {
+                    last_error = Some(err);
+                    if attempt + 1 < 10 {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                }
+            }
+        }
+        Err(last_error.unwrap_or_else(|| Error::blocked("runtime is busy")))
+    }
+
+    /// Import (idempotently) the embedded AgentHub bootstrap skill into the
+    /// central library. Installing it into agents still goes through the
+    /// regular plan → approval → apply path.
+    pub fn collab_bootstrap_skill(&self) -> Result<Skill> {
+        let _runtime = self.runtime_guard()?;
+        crate::collab::ensure_bootstrap_skill(self)
+    }
+
+    /// Create or update a handoff under `<project>/.agenthub/handoffs/`.
+    /// The project must be inside a registered project root. Writes hold the
+    /// in-process write lock + cross-process runtime lock and record an audit
+    /// event; no agent directory is touched.
+    pub fn handoff_write(&self, project: &str, request: HandoffWriteRequest) -> Result<Handoff> {
+        let project = crate::collab::authorize_project(self, Path::new(project))?;
+        let _guard = self.write_lock.lock().map_err(|_| Error::msg("lock poisoned"))?;
+        let _runtime = self.runtime_guard()?;
+        let existing = match &request.id {
+            Some(id) => Some(crate::collab::read_handoff_file(&project, id)?),
+            None => None,
+        };
+        let mut handoff = crate::collab::build_handoff(request, existing)?;
+        crate::collab::resolve_handoff_links(&project, &mut handoff)?;
+        if handoff.from_agent_version.is_none() {
+            if let Some(agent) = self.db.get_agent_by_key(&handoff.from_agent)? {
+                handoff.from_agent_version = self
+                    .db
+                    .latest_agent_version(&agent.id)?
+                    .and_then(|row| row.version);
+            }
+        }
+        crate::collab::write_handoff_files(&project, &handoff)?;
+        self.db.insert_audit_event(
+            "agent",
+            "collab.handoff.write",
+            None,
+            &serde_json::json!({
+                "handoffId": handoff.id,
+                "status": handoff.status,
+                "fromAgent": handoff.from_agent,
+                "toAgent": handoff.to_agent,
+                "topic": handoff.topic,
+                "parentId": handoff.parent_id,
+            }),
+        )?;
+        Ok(handoff)
+    }
+
+    /// List handoff summaries for a registered project. Read-only: no locks.
+    pub fn handoff_list(&self, project: &str) -> Result<Vec<HandoffSummary>> {
+        let project = crate::collab::authorize_project(self, Path::new(project))?;
+        crate::collab::list_handoff_files(&project)
+    }
+
+    /// List handoff summaries with optional status/agent/topic/query/limit
+    /// filters. Read-only: no locks.
+    pub fn handoff_list_filtered(
+        &self,
+        project: &str,
+        filter: &HandoffListFilter,
+    ) -> Result<Vec<HandoffSummary>> {
+        let handoffs = self.handoff_list(project)?;
+        crate::collab::filter_handoffs(handoffs, filter)
+    }
+
+    /// Existing handoffs that a new write should update or continue instead of
+    /// duplicating. Read-only: no locks.
+    pub fn handoff_similar(
+        &self,
+        project: &str,
+        goal: &str,
+        topic: Option<&str>,
+        exclude_id: Option<&str>,
+    ) -> Result<Vec<HandoffSummary>> {
+        let project = crate::collab::authorize_project(self, Path::new(project))?;
+        crate::collab::find_similar_handoffs(&project, goal, topic, exclude_id)
+    }
+
+    /// Read one handoff for a registered project. Read-only: no locks.
+    pub fn handoff_read(&self, project: &str, id: &str) -> Result<Handoff> {
+        let project = crate::collab::authorize_project(self, Path::new(project))?;
+        crate::collab::read_handoff_file(&project, id)
     }
 
     // -- MCP (implemented in mcp.rs) ---------------------------------------

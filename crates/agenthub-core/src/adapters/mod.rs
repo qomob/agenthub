@@ -8,6 +8,7 @@
 //! are loaded in the MVP).
 
 mod builtin;
+pub mod declarative;
 
 pub use builtin::{all_adapters, find_adapter, suite_version};
 
@@ -15,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use crate::model::{
     AgentRecord, AgentStatus, DiscoveredPlugin, McpTarget, McpTransport, PluginSupport, Scope,
-    SkillRoot, SymlinkSupport,
+    SkillRoot, SupportLevel, SymlinkSupport,
 };
 
 #[derive(Debug, Clone)]
@@ -112,6 +113,9 @@ pub trait AgentAdapter: Send + Sync {
     fn vendor(&self) -> &'static str;
     fn symlink_support(&self) -> SymlinkSupport;
     fn plugin_support(&self) -> PluginSupport;
+    /// Declared capability level (L0–L4) for this adapter. L4 requires
+    /// real-host evidence; documented-only adapters stop at L3.
+    fn support_level(&self) -> SupportLevel;
     fn official_url(&self) -> Option<&'static str> {
         None
     }

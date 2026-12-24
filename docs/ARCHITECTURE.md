@@ -39,7 +39,8 @@ AgentHub 是「本地 Agent 能力控制中心（Capability Control Center）」
 └───────────────────────────────┬──────────────────────────────────────┘
                                 │
 ┌───────────────────────────────▼──────────────────────────────────────┐
-│ adapters/  AgentAdapter trait + 11 个内置适配器 (builtin.rs)         │
+│ adapters/  AgentAdapter trait + 40 个内置适配器                     │
+│            (builtin.rs 11 手写 + declarative.rs 29 声明式)          │
 │ library.rs 中央库布局/备份    db.rs SQLite    util.rs 安全文件操作    │
 └───────────────────────────────────┬──────────────────────────────────┘
                                     │
@@ -60,11 +61,12 @@ AgentHub 是「本地 Agent 能力控制中心（Capability Control Center）」
 | 外观/服务 | `service.rs` | 唯一业务入口；读设置、拼计划、调 Executor、组装 View；`import_scan_skills` 批量采纳 | 不直接写 Agent 配置（MCP 例外见 §7） |
 | 事务执行 | `ops.rs` | preflight → snapshot → apply → verify → record；失败补偿；rollback | 不解析 SKILL.md |
 | MCP | `mcp.rs` | MCP 定义 CRUD、发现、计划、格式 codec、Keychain、配置写回 | 不管理 Skill |
+| 协作底座 | `collab.rs` | L1 本地 MCP 工具端点（stdio JSON-RPC）、L2 handoff 文件、bootstrap 引导技能；只调用 service 层 | 不运行 Agent、不 approve/apply 计划、不写 Agent 目录 |
 | Skill | `skill.rs` | frontmatter 解析/校验、目录发现、zip 解压、git clone、staging | 不决定装到哪 |
 | 扫描 | `scan.rs` | 遍历各 Agent 的 skill roots，读 SKILL.md，刷新 `scan_results`；写 `rootSource` 分类 | 绝不写 Agent 目录 |
 | 适配器 | `adapters/mod.rs` + `builtin.rs` | 路径/检测/能力声明/插件发现 | 不执行写入 |
 | 中央库 | `library.rs` | 目录布局、版本存储、快照目录、完整备份 | 不持有数据库连接 |
-| 持久化 | `db.rs` | SCHEMA_V1 + SCHEMA_V2、`PRAGMA user_version` 迁移、所有 SQL | 不读文件系统 |
+| 持久化 | `db.rs` | SCHEMA_V1–V5、`PRAGMA user_version` 迁移（v5 = 跨 Agent verifier provenance）、所有 SQL | 不读文件系统 |
 | 验证-静态审计 | `audit.rs` | 确定性规则、finding 排序/脱敏、symlink 不跟随 | 不执行脚本、不联网、不做 AI 评分 |
 | 验证-依赖 | `deps.rs` | shebang runtime 探测、manifest 解析、MCP/凭据 unknown | 不安装依赖、不执行 skill 脚本 |
 | 验证-影响 | `impact.rs` | 版本 diff、classes、风险、requiresRevalidation | 不做运行时验证 |

@@ -243,6 +243,15 @@ pub fn atomic_write(path: &Path, contents: &[u8]) -> Result<()> {
         file.write_all(contents)?;
         file.sync_all()?;
     }
+    if let Ok(metadata) = fs::symlink_metadata(path) {
+        if metadata.is_dir() {
+            let _ = fs::remove_file(&tmp);
+            return Err(Error::conflict(format!(
+                "refusing to overwrite a directory: {}",
+                path.display()
+            )));
+        }
+    }
     if path.exists() {
         let backup = parent.join(format!(".agenthub-bak-{}", new_id()));
         fs::rename(path, &backup)?;

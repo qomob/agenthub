@@ -20,7 +20,6 @@ use crate::service::AgentHub;
 use crate::util;
 
 const KEYCHAIN_SERVICE: &str = "com.agenthub.mcp";
-const SUPPORTED_FORMATS: [&str; 2] = ["json:", "toml:mcp_servers"];
 
 // ---------------------------------------------------------------------------
 // Secret storage (macOS Keychain via the `security` CLI)
@@ -229,17 +228,165 @@ fn migrate_header_secrets(hub: &AgentHub) -> Result<usize> {
 // Configuration file parsing / writing
 // ---------------------------------------------------------------------------
 
+/// Per-agent entry schema layered on top of the shared JSON/TOML location.
+///
+/// `format` strings look like `json:<path>` (standard `mcpServers` entry) or
+/// `json:<path>@<schema>` for agents whose entry fields differ from the
+/// Claude/Cursor shape. The path part stays dot-separated (`json:mcp.servers`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntrySchema {
+    Standard,
+    /// Gemini CLI / Qwen Code: stdio `{command,args,env}`; SSE `{url}`;
+    /// HTTP `{httpUrl}`; no `type` field.
+    Gemini,
+    /// Copilot CLI: stdio needs `type: "local"`, remote uses `type: "http"|"sse"`.
+    Copilot,
+    /// OpenCode: `{type: "local", command: [cmd, ...args], environment}` or
+    /// `{type: "remote", url, headers}`.
+    Opencode,
+    /// Windsurf: stdio `{command,args,env}`; remote uses `serverUrl`.
+    Windsurf,
+}
+
+fn schema_for(format: &str) -> Option<EntrySchema> {
+    let (base, schema) = match format.split_once('@') {
+        Some((base, schema)) => (base, Some(schema)),
+        None => (format, None),
+    };
+    if base == "toml:mcp_servers" {
+        return if schema.is_none() { Some(EntrySchema::Standard) } else { None };
+    }
+    if !base.starts_with("json:") {
+        return None;
+    }
+    match schema {
+        None => Some(EntrySchema::Standard),
+        Some("gemini") => Some(EntrySchema::Gemini),
+        Some("copilot") => Some(EntrySchema::Copilot),
+        Some("opencode") => Some(EntrySchema::Opencode),
+        Some("windsurf") => Some(EntrySchema::Windsurf),
+        Some(_) => None,
+    }
+}
+
 fn supported_format(format: &str) -> bool {
-    SUPPORTED_FORMATS.contains(&format) || format.starts_with("json:")
+    schema_for(format).is_some()
+}
+
+fn format_base(format: &str) -> &str {
+    format.split_once('@').map(|(base, _)| base).unwrap_or(format)
 }
 
 fn json_path_segments(format: &str) -> Vec<&str> {
-    format
+    format_base(format)
         .strip_prefix("json:")
         .unwrap_or("mcpServers")
         .split('.')
         .filter(|segment| !segment.is_empty())
         .collect()
+}
+
+/// Strip JSONC comments and trailing commas while preserving string contents.
+///
+/// Only used for `.jsonc` files (OpenCode config); other JSON configs stay
+/// strict so a malformed file is refused instead of silently rewritten.
+fn strip_jsonc(text: &str) -> String {
+    let source: Vec<char> = text.trim_start_matches('\u{feff}').chars().collect();
+    let mut no_comments = String::with_capacity(text.len());
+    let mut index = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+    while index < source.len() {
+        let ch = source[index];
+        if in_string {
+            no_comments.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            index += 1;
+            continue;
+        }
+        if ch == '"' {
+            in_string = true;
+            no_comments.push(ch);
+            index += 1;
+            continue;
+        }
+        if ch == '/' && index + 1 < source.len() && source[index + 1] == '/' {
+            index += 2;
+            while index < source.len() && source[index] != '\n' {
+                index += 1;
+            }
+            continue;
+        }
+        if ch == '/' && index + 1 < source.len() && source[index + 1] == '*' {
+            index += 2;
+            while index + 1 < source.len() && !(source[index] == '*' && source[index + 1] == '/') {
+                index += 1;
+            }
+            index = (index + 2).min(source.len());
+            no_comments.push(' ');
+            continue;
+        }
+        no_comments.push(ch);
+        index += 1;
+    }
+
+    // Second pass: drop a comma that is followed only by whitespace before a
+    // closing bracket or brace.
+    let chars: Vec<char> = no_comments.chars().collect();
+    let mut out = String::with_capacity(no_comments.len());
+    let mut in_string = false;
+    let mut escaped = false;
+    for (position, &ch) in chars.iter().enumerate() {
+        if in_string {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        if ch == '"' {
+            in_string = true;
+            out.push(ch);
+            continue;
+        }
+        if ch == ',' {
+            let mut lookahead = position + 1;
+            while lookahead < chars.len() && chars[lookahead].is_whitespace() {
+                lookahead += 1;
+            }
+            if lookahead < chars.len() && (chars[lookahead] == '}' || chars[lookahead] == ']') {
+                continue;
+            }
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn parse_json_document(text: &str, path: &Path) -> Result<Value> {
+    if text.trim().is_empty() {
+        return Ok(json!({}));
+    }
+    let is_jsonc = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonc"));
+    let parsed = if is_jsonc {
+        serde_json::from_str(&strip_jsonc(text))
+    } else {
+        serde_json::from_str(text)
+    };
+    parsed.map_err(|err| Error::msg(format!("invalid JSON in {}: {err}", path.display())))
 }
 
 fn nested_object_mut<'a>(
@@ -267,12 +414,11 @@ pub fn read_entries(path: &Path, format: &str) -> Result<Vec<(String, Value)>> {
     let text = std::fs::read_to_string(path)
         .map_err(|err| Error::msg(format!("cannot read {}: {err}", path.display())))?;
     match format {
-        format if format.starts_with("json:") => {
+        format if format_base(format).starts_with("json:") => {
             if text.trim().is_empty() {
                 return Ok(Vec::new());
             }
-            let root: Value = serde_json::from_str(&text)
-                .map_err(|err| Error::msg(format!("invalid JSON in {}: {err}", path.display())))?;
+            let root: Value = parse_json_document(&text, path)?;
             let mut out = Vec::new();
             let mut current = &root;
             let mut missing = false;
@@ -295,7 +441,7 @@ pub fn read_entries(path: &Path, format: &str) -> Result<Vec<(String, Value)>> {
             out.sort_by(|a, b| a.0.cmp(&b.0));
             Ok(out)
         }
-        "toml:mcp_servers" => {
+        format if format_base(format) == "toml:mcp_servers" => {
             let doc: DocumentMut = text
                 .parse()
                 .map_err(|err| Error::msg(format!("invalid TOML in {}: {err}", path.display())))?;
@@ -326,16 +472,12 @@ fn write_entries(path: &Path, format: &str, entries: &[(String, Value)]) -> Resu
         std::fs::create_dir_all(parent)?;
     }
     match format {
-        format if format.starts_with("json:") => {
+        format if format_base(format).starts_with("json:") => {
             let mut root = if path.exists() {
                 let text = std::fs::read_to_string(path)?;
-                if text.trim().is_empty() {
-                    json!({})
-                } else {
-                    serde_json::from_str(&text).map_err(|err| {
-                        Error::msg(format!("refusing to overwrite invalid JSON {}: {err}", path.display()))
-                    })?
-                }
+                parse_json_document(&text, path).map_err(|err| {
+                    Error::msg(format!("refusing to overwrite invalid JSON {}: {err}", path.display()))
+                })?
             } else {
                 json!({})
             };
@@ -351,7 +493,7 @@ fn write_entries(path: &Path, format: &str, entries: &[(String, Value)]) -> Resu
             text.push('\n');
             util::atomic_write(path, text.as_bytes())
         }
-        "toml:mcp_servers" => {
+        format if format_base(format) == "toml:mcp_servers" => {
             let mut doc: DocumentMut = if path.exists() {
                 let text = std::fs::read_to_string(path)?;
                 if text.trim().is_empty() {
@@ -526,6 +668,130 @@ fn infer_transport(entry: &Value) -> McpTransport {
     }
 }
 
+/// Normalized view of a native MCP entry, independent of its agent schema.
+struct EntryView {
+    transport: McpTransport,
+    command: Option<String>,
+    args: Vec<String>,
+    url: Option<String>,
+    headers: BTreeMap<String, String>,
+    env_keys: Vec<String>,
+}
+
+fn entry_view(entry: &Value, format: &str) -> EntryView {
+    let schema = schema_for(format).unwrap_or(EntrySchema::Standard);
+    let headers = entry_map(entry, "headers");
+    let stdio = |command: Option<String>, args: Vec<String>, env_key: &str| EntryView {
+        transport: McpTransport::Stdio,
+        command,
+        args,
+        url: None,
+        headers: headers.clone(),
+        env_keys: entry_map(entry, env_key).keys().cloned().collect(),
+    };
+    match schema {
+        EntrySchema::Standard => EntryView {
+            transport: infer_transport(entry),
+            command: entry.get("command").and_then(Value::as_str).map(str::to_string),
+            args: entry_strings(entry, "args"),
+            url: entry.get("url").and_then(Value::as_str).map(str::to_string),
+            headers,
+            env_keys: entry_map(entry, "env").keys().cloned().collect(),
+        },
+        EntrySchema::Gemini => {
+            if let Some(command) = entry.get("command").and_then(Value::as_str) {
+                return stdio(Some(command.to_string()), entry_strings(entry, "args"), "env");
+            }
+            if let Some(url) = entry.get("httpUrl").and_then(Value::as_str) {
+                return EntryView {
+                    transport: McpTransport::Http,
+                    command: None,
+                    args: Vec::new(),
+                    url: Some(url.to_string()),
+                    headers,
+                    env_keys: Vec::new(),
+                };
+            }
+            EntryView {
+                transport: McpTransport::Sse,
+                command: None,
+                args: Vec::new(),
+                url: entry.get("url").and_then(Value::as_str).map(str::to_string),
+                headers,
+                env_keys: Vec::new(),
+            }
+        }
+        EntrySchema::Copilot => {
+            let kind = entry
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if kind == "local" || entry.get("command").is_some() {
+                stdio(
+                    entry.get("command").and_then(Value::as_str).map(str::to_string),
+                    entry_strings(entry, "args"),
+                    "env",
+                )
+            } else {
+                EntryView {
+                    transport: if kind.contains("sse") {
+                        McpTransport::Sse
+                    } else {
+                        McpTransport::Http
+                    },
+                    command: None,
+                    args: Vec::new(),
+                    url: entry.get("url").and_then(Value::as_str).map(str::to_string),
+                    headers,
+                    env_keys: Vec::new(),
+                }
+            }
+        }
+        EntrySchema::Opencode => {
+            let kind = entry.get("type").and_then(Value::as_str).unwrap_or_default();
+            if kind == "local" || entry.get("command").is_some() {
+                let (command, args) = match entry.get("command") {
+                    Some(Value::Array(parts)) => {
+                        let mut parts = parts.iter().filter_map(Value::as_str);
+                        let command = parts.next().map(str::to_string);
+                        (command, parts.map(str::to_string).collect())
+                    }
+                    Some(Value::String(command)) => (Some(command.clone()), Vec::new()),
+                    _ => (None, Vec::new()),
+                };
+                stdio(command, args, "environment")
+            } else {
+                EntryView {
+                    transport: McpTransport::Http,
+                    command: None,
+                    args: Vec::new(),
+                    url: entry.get("url").and_then(Value::as_str).map(str::to_string),
+                    headers,
+                    env_keys: Vec::new(),
+                }
+            }
+        }
+        EntrySchema::Windsurf => {
+            if let Some(command) = entry.get("command").and_then(Value::as_str) {
+                return stdio(Some(command.to_string()), entry_strings(entry, "args"), "env");
+            }
+            EntryView {
+                transport: McpTransport::Http,
+                command: None,
+                args: Vec::new(),
+                url: entry
+                    .get("serverUrl")
+                    .or_else(|| entry.get("url"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                headers,
+                env_keys: Vec::new(),
+            }
+        }
+    }
+}
+
 fn entry_strings(entry: &Value, key: &str) -> Vec<String> {
     entry
         .get(key)
@@ -569,41 +835,95 @@ fn build_entry(
     header_values: &BTreeMap<String, String>,
     format: &str,
 ) -> Result<Value> {
+    let schema = schema_for(format)
+        .ok_or_else(|| Error::unsupported(format!("unsupported MCP config format '{format}'")))?;
     let transport = McpTransport::parse(&row.transport);
     let mut entry = serde_json::Map::new();
-    match transport {
-        McpTransport::Stdio => {
-            let command = row
-                .command
-                .as_deref()
-                .filter(|command| !command.trim().is_empty())
-                .ok_or_else(|| Error::msg("stdio MCP server has no command"))?;
-            entry.insert("command".to_string(), json!(command));
-            if !row.args.is_empty() {
-                entry.insert("args".to_string(), json!(row.args));
+
+    let insert_headers = |entry: &mut serde_json::Map<String, Value>| {
+        if !row.headers.is_empty() {
+            let headers: serde_json::Map<String, Value> = row
+                .headers
+                .iter()
+                .filter_map(|(key, _)| {
+                    header_values.get(key).map(|value| (key.clone(), json!(value)))
+                })
+                .collect();
+            if !headers.is_empty() {
+                entry.insert("headers".to_string(), Value::Object(headers));
             }
         }
-        McpTransport::Http | McpTransport::Sse | McpTransport::StreamableHttp => {
-            let url = row
-                .url
-                .as_deref()
-                .filter(|url| !url.trim().is_empty())
-                .ok_or_else(|| Error::msg("HTTP MCP server has no URL"))?;
-            entry.insert("url".to_string(), json!(url));
-            entry.insert("type".to_string(), json!(type_for(format, transport)));
-            if !row.headers.is_empty() {
-                let headers: serde_json::Map<String, Value> = row
-                    .headers
-                    .iter()
-                    .filter_map(|(key, _)| {
-                        header_values.get(key).map(|value| (key.clone(), json!(value)))
-                    })
-                    .collect();
-                if !headers.is_empty() {
-                    entry.insert("headers".to_string(), Value::Object(headers));
+    };
+
+    match schema {
+        EntrySchema::Opencode => match transport {
+            McpTransport::Stdio => {
+                let command = row
+                    .command
+                    .as_deref()
+                    .filter(|command| !command.trim().is_empty())
+                    .ok_or_else(|| Error::msg("stdio MCP server has no command"))?;
+                let mut parts = vec![json!(command)];
+                parts.extend(row.args.iter().map(|arg| json!(arg)));
+                entry.insert("type".to_string(), json!("local"));
+                entry.insert("command".to_string(), Value::Array(parts));
+            }
+            McpTransport::Http | McpTransport::Sse | McpTransport::StreamableHttp => {
+                let url = row
+                    .url
+                    .as_deref()
+                    .filter(|url| !url.trim().is_empty())
+                    .ok_or_else(|| Error::msg("HTTP MCP server has no URL"))?;
+                entry.insert("type".to_string(), json!("remote"));
+                entry.insert("url".to_string(), json!(url));
+                insert_headers(&mut entry);
+            }
+        },
+        _ => match transport {
+            McpTransport::Stdio => {
+                let command = row
+                    .command
+                    .as_deref()
+                    .filter(|command| !command.trim().is_empty())
+                    .ok_or_else(|| Error::msg("stdio MCP server has no command"))?;
+                if schema == EntrySchema::Copilot {
+                    entry.insert("type".to_string(), json!("local"));
+                }
+                entry.insert("command".to_string(), json!(command));
+                if !row.args.is_empty() {
+                    entry.insert("args".to_string(), json!(row.args));
                 }
             }
-        }
+            McpTransport::Http | McpTransport::Sse | McpTransport::StreamableHttp => {
+                let url = row
+                    .url
+                    .as_deref()
+                    .filter(|url| !url.trim().is_empty())
+                    .ok_or_else(|| Error::msg("HTTP MCP server has no URL"))?;
+                match schema {
+                    EntrySchema::Gemini => {
+                        if transport == McpTransport::StreamableHttp {
+                            return Err(Error::msg(
+                                "Gemini CLI has no streamable-http MCP schema; use http or sse",
+                            ));
+                        }
+                        if transport == McpTransport::Http {
+                            entry.insert("httpUrl".to_string(), json!(url));
+                        } else {
+                            entry.insert("url".to_string(), json!(url));
+                        }
+                    }
+                    EntrySchema::Windsurf => {
+                        entry.insert("serverUrl".to_string(), json!(url));
+                    }
+                    _ => {
+                        entry.insert("url".to_string(), json!(url));
+                        entry.insert("type".to_string(), json!(type_for(format_base(format), transport)));
+                    }
+                }
+                insert_headers(&mut entry);
+            }
+        },
     }
     if !row.env_keys.is_empty() {
         let mut env = serde_json::Map::new();
@@ -613,7 +933,8 @@ fn build_entry(
             }
         }
         if !env.is_empty() {
-            entry.insert("env".to_string(), Value::Object(env));
+            let key = if schema == EntrySchema::Opencode { "environment" } else { "env" };
+            entry.insert(key.to_string(), Value::Object(env));
         }
     }
     Ok(Value::Object(entry))
@@ -761,7 +1082,7 @@ pub fn discover(hub: &AgentHub, filter: Option<Vec<String>>) -> Result<Vec<Disco
                 }
             };
             for (name, entry) in entries {
-                let transport = infer_transport(&entry);
+                let view = entry_view(&entry, &target.format);
                 let already_known = hub.db_ref().find_mcp_by_name(&name)?.is_some();
                 out.push(DiscoveredMcp {
                     name,
@@ -770,15 +1091,12 @@ pub fn discover(hub: &AgentHub, filter: Option<Vec<String>>) -> Result<Vec<Disco
                     agent_name: agent.name.clone(),
                     target_path: target.path.to_string_lossy().to_string(),
                     format: target.format.to_string(),
-                    transport,
-                    command: entry
-                        .get("command")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    args: entry_strings(&entry, "args"),
-                    url: entry.get("url").and_then(Value::as_str).map(str::to_string),
-                    headers: entry_map(&entry, "headers"),
-                    env_keys: entry_map(&entry, "env").keys().cloned().collect(),
+                    transport: view.transport,
+                    command: view.command,
+                    args: view.args,
+                    url: view.url,
+                    headers: view.headers,
+                    env_keys: view.env_keys,
                     raw: entry,
                     issues: Vec::new(),
                     already_known,
@@ -928,9 +1246,10 @@ pub fn import(hub: &AgentHub, request: McpImportRequest) -> Result<McpServerView
         .ok_or_else(|| Error::not_found("MCP config target is not registered for this agent"))?;
     let entry = read_entry(&target.path, target.format, &request.name)?
         .ok_or_else(|| Error::not_found(format!("MCP server '{}' not found in {}", request.name, target.path.display())))?;
-    let transport = infer_transport(&entry);
-    let env_keys: Vec<String> = entry_map(&entry, "env").keys().cloned().collect();
-    let headers: BTreeMap<String, String> = entry_map(&entry, "headers");
+    let view = entry_view(&entry, &target.format);
+    let transport = view.transport;
+    let env_keys: Vec<String> = view.env_keys.clone();
+    let headers: BTreeMap<String, String> = view.headers.clone();
     let existing = hub.db_ref().find_mcp_by_name(&request.name)?;
     if let Some(existing) = &existing {
         let canonical_existing = entry_hash(&build_entry(
@@ -962,9 +1281,9 @@ pub fn import(hub: &AgentHub, request: McpImportRequest) -> Result<McpServerView
         name: request.name.clone(),
         description: format!("Imported from {}", agent.name),
         transport: transport.as_str().to_string(),
-        command: entry.get("command").and_then(Value::as_str).map(str::to_string),
-        args: entry_strings(&entry, "args"),
-        url: entry.get("url").and_then(Value::as_str).map(str::to_string),
+        command: view.command.clone(),
+        args: view.args.clone(),
+        url: view.url.clone(),
         headers: headers
             .into_keys()
             .map(|name| (name, String::new()))

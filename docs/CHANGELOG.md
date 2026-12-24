@@ -2,6 +2,36 @@
 
 本项目遵循「没有验证过的能力不写成已提供」的原则；版本号从 `0.1.0` 起。
 
+## Unreleased — 2026-12-24
+
+### Added
+
+- **handoff 任务线与检索（2026-12-25 追加）**：`Handoff` / `HandoffSummary` / `HandoffWriteRequest` 增加 `topic`（≤128 字符任务线标签）与 `parent_id`（上一份 handoff id；省略 topic 时从 parent 继承，更新时省略保留原链接；parent 必须存在，拒绝自引用 / 祖先环 / 已有环链，父链上限 512；`topic` 与 `parent_id` 随写入审计）。`handoff list` 与 MCP `agenthub_handoff_read` 支持 `status` / `from_agent` / `to_agent` / `topic` / `query` / `limit` 过滤（`HandoffListFilter`；非法 status 与 `limit=0` 报错）；`handoff new --json` 与 MCP `agenthub_handoff_write` 返回顶层 `similarHandoffs`（goal 归一化相等、≥6 字符互相包含、或同 topic 未完成；排除自身，最多 5 条），人类输出给出更新提示。旧 handoff JSON 无新字段仍可读取（文件存储，**无 schema 迁移**）。Tauri `handoff_list` 接受可选 `filter`，TS 类型与 API 同步。测试：核心 `tests/collab.rs` 15→18 项（任务线/继承/循环拒绝/过滤/相似提示/旧文件兼容 + MCP 参数与错误）；CLI `collab_cli.rs` 5→6 项；`scripts/collab_verify.sh` 15→17 项 PASS。
+- **适配器目录 11 → 40**：新增 29 个声明式适配器（`crates/agenthub-core/src/adapters/declarative.rs`）：
+  - P0：Gemini CLI、OpenCode、GitHub Copilot CLI、Cline、Goose、Crush、Kimi Code、MiniMax Code、CodeBuddy CLI、Qoder CLI、Qoder CN、Qwen Code、iFlow CLI
+  - P1：Antigravity、Grok Build、Pi、Oh My Pi、Hermes Agent、OpenClaw、Windsurf、Kiro CLI、Droid、Amp、OpenHands、Warp、Kilo Code、Roo Code、Continue
+  - P2：Shared Agent Skills（`.agents` 共享根通用适配器）
+- **支持等级 `SupportLevel`（L0–L4）**：`AgentView.supportLevel` 与 CLI `agents list` / Agents 页面显示；L0 检测 / L1 扫描 / L2 技能部署 / L3 MCP / L4 真机验证。声明式适配器真机验证前为 `VerificationRequired` 且最高 L3，`verified: false` 不可能到 L4。
+- **MCP 声明**：Gemini CLI、Qoder/Qoder CN、Kimi Code、MiniMax Code、CodeBuddy CLI（按首存在路径解析）、Qwen Code、OpenCode（typed schema）、Copilot CLI（含 `type: local`）、Grok Build（TOML）、Pi、Oh My Pi、Antigravity、Kiro CLI、Windsurf（`serverUrl`）均声明了 codec 受支持的 MCP 目标；YAML/JSON5 系（Goose/Hermes/Continue/OpenClaw）暂不声明，计划阶段明确 blocked 并说明原因。
+- **Claude Code / Cursor 升级**：从 reserved 占位升级为正式适配器（`Installed`、L3），补全项目级 skills/MCP 目标、`.agents/skills` 共享根与重启提示。
+- **MCP schema 变体 codec（2026-12-24 追加）**：`mcp.rs` 新增 `EntrySchema`（`@gemini`/`@copilot`/`@opencode`/`@windsurf`）：
+  - Gemini CLI / Qwen Code：HTTP 写 `httpUrl`、SSE 写 `url`、不写 `type`（`json:mcpServers@gemini`）
+  - Copilot CLI：stdio 写 `type: "local"`，远端 `type: "http"|"sse"`（`json:mcpServers@copilot`）
+  - OpenCode：`type: "local"` + `command: [cmd,...args]` + `environment` / `type: "remote"` + `url`（`json:mcp@opencode`）；优先 `opencode.jsonc`，读取容忍注释/尾逗号（写回不保留注释）
+  - Windsurf：远端写 `serverUrl`（`json:mcpServers@windsurf`）
+  - `entry_view()` 统一 discover/import 的字段归一化；`supported_format()` 拒绝未知 schema；JSONC 清洗器带单测/集成测试
+- **测试**：新增 `crates/agenthub-core/tests/adapters_catalog.rs`（现 13 项）；`tests/my_ai_stack.rs` 改为按 `all_adapters().len()` 动态断言。
+- **文档**：`ADAPTER-SPEC.md` 增加 §2.4 支持等级、§3.6 声明式目录矩阵与 §4 声明式扩展步骤；`AGENT-COMPATIBILITY.md` 增加 §11 声明式扩展证据索引与真机验证流程；README / ARCHITECTURE / PRD / TEST-PLAN 同步 40 个适配器口径。
+- **跨 Agent 协作底座（L1–L3，2026-12-24 追加）**：
+  - **L1 本地 MCP 端点**：`agenthub mcp serve [--project <dir>]`（stdio JSON-RPC；initialize/ping/tools/list/tools/call），6 个工具：`agenthub_agents`、`agenthub_capabilities`、`agenthub_health`、`agenthub_handoff_read`、`agenthub_handoff_write`、`agenthub_request_change`；只读为主，`request_change` 仅持久化计划（返回 `operationId`/`planHash`，不 approve/apply），每次工具调用写 `collab.tool.call` 审计
+  - **引导技能**：`agenthub collab bootstrap --agents ... [--dry-run|--yes]` 把内嵌 `agenthub` SKILL.md 导入中央库并经事务分发（`collab::BOOTSTRAP_SKILL_MD`）
+  - **L2 Context Handoff**：`<project>/.agenthub/handoffs/<id>.json|md`；`handoff list/show/new` CLI、`handoff_list/read/write` Tauri 命令与 TS API；项目必须在已登记 project roots 内（`agenthub projects list/add/remove`）；创建/更新写 `collab.handoff.write` 审计
+  - **L3 跨 Agent 验证**：SCHEMA_V5 为 `validation_runs` 增加 `verifier_agent_id` / `verifier_agent_version` / `verifier_role`（implemented/reviewed/tested/verified）；`ValidationRun` 暴露 verifier 信息与 `stale`；verifier Agent 升级后证据标 stale，不计入 Verified 且健康原因提示重新验证；`AgentHealth.staleValidationCount`；`skills validate --verifier-agent <key> --role <role>`
+  - **测试**：新增 `tests/collab.rs`（8 项）与 `crates/agenthub-cli/tests/collab_cli.rs`（4 项）；迁移/验证测试更新至 SCHEMA_V5
+  - **文档**：新增 `docs/COLLAB.md`；README / PRD 边界（本地 MCP 工具端点 ≠ 运行 Agent）/ CLI.md 同步
+  - **验证**：新增 `scripts/collab_verify.sh`（隔离端到端验证，15 项 PASS）与 `docs/proposals/COLLAB_VERIFY_2026-12-24.md` 记录（真实 CLI 二进制 + 临时 home；含 MCP stdio 会话、人工审批闭环、verifier provenance 与模拟升级后 stale 降级、register-mcp、并行 handoff 写入、超限消息拒绝）
+  - **生产就绪加固（Phase 2–3 审计修复）**：MCP 单条消息上限 1 MiB（超限 `-32600` 且流继续）；handoff 字段/总量上限（goal 4096 字符、单条 2048、每类 200 项、总计 256 KiB）；协议版本协商（仅声明 `2025-06-18`，未知版本降到基线）；MCP 工具对 runtime lock 忙做有界重试（25×40ms）并把 50 路并发 handoff 写入从 10/50 成功提升到 50/50；`collab_audit_tool` 增加锁重试（10×20ms）；handoff Markdown 写失败回滚 JSON；`util::atomic_write` 拒绝覆盖目录（修复目录被移走留下孤儿备份）；新增 `agenthub collab register-mcp --agents ... --yes` 一键定义并分发 AgentHub 自身 MCP 端点；审计报告 `docs/proposals/PRODUCTION_READINESS_COLLAB_2026-12-24.md`
+
 ## 0.5.0（生产安全修复切片） — 2026-10-29（随 v0.5.0 tag 一并发布，未单独发版）
 
 > D-3 裁定（2026-11-11，M0-R）：本节修复已包含于 `v0.5.0` tag（`master@b5ef694`；`git log v0.5.0..HEAD` 为空、无 v0.5.1 tag）。故不再补造 0.5.1 Release，本节内容归档至 0.5.0。版本序列修复过程见 `docs/proposals/M0_R_CHANGELOG.md`。

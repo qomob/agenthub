@@ -128,6 +128,171 @@ enum Commands {
         #[command(subcommand)]
         command: CostCommand,
     },
+    /// Local collaboration hub (L1–L3): MCP endpoint and bootstrap skill.
+    Collab {
+        #[command(subcommand)]
+        command: CollabCommand,
+    },
+    /// Cross-agent handoff notes stored in a registered project.
+    Handoff {
+        #[command(subcommand)]
+        command: HandoffCommand,
+    },
+    /// Inspect or update registered project roots.
+    Projects {
+        #[command(subcommand)]
+        command: ProjectsCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum CollabCommand {
+    /// Import the AgentHub bootstrap skill and plan (with --yes apply) installing it into agents.
+    Bootstrap(BootstrapArgs),
+    /// Define AgentHub's own local MCP endpoint and distribute it into agents.
+    RegisterMcp(RegisterMcpArgs),
+}
+
+#[derive(Debug, Args)]
+struct RegisterMcpArgs {
+    /// Target agents as comma separated keys (e.g. codex,zcode).
+    #[arg(long, value_name = "KEY,...", value_delimiter = ',', required = true)]
+    agents: Vec<String>,
+    /// MCP server name to create or update (default: agenthub).
+    #[arg(long, default_value = "agenthub")]
+    name: String,
+    /// Only print the plan; never write agent configuration files.
+    #[arg(long = "dry-run")]
+    dry_run: bool,
+    /// Confirm and execute the plan.
+    #[arg(long)]
+    yes: bool,
+    /// Allow overwriting entries AgentHub does not manage (conflict items).
+    #[arg(long)]
+    force: bool,
+}
+
+#[derive(Debug, Subcommand)]
+enum HandoffCommand {
+    /// List handoff summaries in a registered project (newest first, optional filters).
+    List(HandoffListArgs),
+    /// Show one handoff (JSON with --json, markdown otherwise).
+    Show {
+        id: String,
+        #[command(flatten)]
+        project: ProjectArgs,
+    },
+    /// Create or update a handoff note ("switch agents without losing context").
+    New(HandoffNewArgs),
+}
+
+#[derive(Debug, Args)]
+struct HandoffListArgs {
+    #[command(flatten)]
+    project: ProjectArgs,
+    /// Only handoffs with this status (in_progress|blocked|ready_for_review|done).
+    #[arg(long)]
+    status: Option<String>,
+    /// Only handoffs whose from_agent matches (key or name).
+    #[arg(long)]
+    from: Option<String>,
+    /// Only handoffs whose to_agent matches (key or name).
+    #[arg(long)]
+    to: Option<String>,
+    /// Only handoffs in this task-line topic.
+    #[arg(long)]
+    topic: Option<String>,
+    /// Case-insensitive substring over id, goal, topic and agents.
+    #[arg(long)]
+    query: Option<String>,
+    /// Maximum number of summaries to return.
+    #[arg(long)]
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Args)]
+struct ProjectArgs {
+    /// Project directory inside a registered project root (defaults to the current directory).
+    #[arg(long, value_name = "DIR")]
+    project: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+struct HandoffNewArgs {
+    #[command(flatten)]
+    project_args: ProjectArgs,
+    /// Update an existing handoff id instead of creating one.
+    #[arg(long)]
+    id: Option<String>,
+    /// What the next agent must accomplish.
+    #[arg(long)]
+    goal: String,
+    /// Agent key/name that did the work (e.g. codex).
+    #[arg(long)]
+    from: String,
+    /// Agent key/name that should continue (e.g. zcode).
+    #[arg(long)]
+    to: Option<String>,
+    /// Task-line label shared by related handoffs; inherited from --parent-id when omitted.
+    #[arg(long)]
+    topic: Option<String>,
+    /// Previous handoff id in the same task line (must exist in the project).
+    #[arg(long, alias = "parent")]
+    parent_id: Option<String>,
+    /// in_progress | blocked | ready_for_review | done (defaults to in_progress).
+    #[arg(long)]
+    status: Option<String>,
+    /// Repeatable: completed item.
+    #[arg(long = "done")]
+    done: Vec<String>,
+    /// Repeatable: changed file path.
+    #[arg(long = "changed-file")]
+    changed_files: Vec<String>,
+    /// Repeatable: decision made.
+    #[arg(long = "decision")]
+    decisions: Vec<String>,
+    /// Repeatable: unresolved question.
+    #[arg(long = "open-question")]
+    open_questions: Vec<String>,
+    /// Repeatable: next step.
+    #[arg(long = "next-step")]
+    next_steps: Vec<String>,
+    /// Repeatable: verification command/result.
+    #[arg(long = "verification")]
+    verification: Vec<String>,
+}
+
+#[derive(Debug, Subcommand)]
+enum ProjectsCommand {
+    /// List registered project roots.
+    List,
+    /// Add a project root (used for project-scope scans and handoffs).
+    Add { path: PathBuf },
+    /// Remove a project root.
+    Remove { path: PathBuf },
+}
+
+#[derive(Debug, Args)]
+struct BootstrapArgs {
+    /// Target agents as comma separated keys (e.g. codex,zcode).
+    #[arg(long, value_name = "KEY,...", value_delimiter = ',', required = true)]
+    agents: Vec<String>,
+    /// Only print the plan; never write to agent directories.
+    #[arg(long = "dry-run")]
+    dry_run: bool,
+    /// Confirm and execute the plan.
+    #[arg(long)]
+    yes: bool,
+    /// Allow overwriting content AgentHub does not own (conflict items).
+    #[arg(long)]
+    force: bool,
+}
+
+#[derive(Debug, Args)]
+struct McpServeArgs {
+    /// Project directory authorized for handoff tools (must be a registered project root).
+    #[arg(long, value_name = "DIR")]
+    project: Option<PathBuf>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -208,6 +373,8 @@ enum McpCommand {
     Discover(DiscoverArgs),
     /// Plan (and with --yes apply) an MCP distribution.
     Distribute(McpDistributeArgs),
+    /// Serve AgentHub's local read-mostly MCP endpoint (stdio JSON-RPC) for agents.
+    Serve(McpServeArgs),
 }
 
 #[derive(Debug, Subcommand)]
@@ -610,6 +777,12 @@ struct ValidateArgs {
     /// manual | static | environment | regression (defaults to manual).
     #[arg(long)]
     kind: Option<String>,
+    /// Agent key used to produce the evidence (may differ from --agent).
+    #[arg(long = "verifier-agent")]
+    verifier_agent: Option<String>,
+    /// implemented | reviewed | tested | verified (defaults to verified).
+    #[arg(long)]
+    role: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -913,7 +1086,15 @@ fn run(cli: Cli) -> CliResult<u8> {
             McpCommand::List => cmd_mcp_list(&ctx),
             McpCommand::Discover(args) => cmd_mcp_discover(&ctx, args),
             McpCommand::Distribute(args) => cmd_mcp_distribute(&ctx, args),
+            McpCommand::Serve(args) => cmd_mcp_serve(&ctx, args),
         },
+        Commands::Collab { command } => cmd_collab(&ctx, command),
+        Commands::Handoff { command } => match command {
+            HandoffCommand::List(args) => cmd_handoff_list(&ctx, args),
+            HandoffCommand::Show { id, project } => cmd_handoff_show(&ctx, &id, project),
+            HandoffCommand::New(args) => cmd_handoff_new(&ctx, args),
+        },
+        Commands::Projects { command } => cmd_projects(&ctx, command),
         Commands::Operations { command } => match command {
             OperationsCommand::List(args) => cmd_operations_list(&ctx, args),
             OperationsCommand::Preview(args) => cmd_operations_preview(&ctx, args),
@@ -1332,10 +1513,11 @@ fn cmd_agents_list(ctx: &Ctx) -> CliResult<u8> {
     } else {
         for agent in &agents {
             println!(
-                "{:<12} {:<24} {:<20} skills={} installed={} symlink={}",
+                "{:<12} {:<24} {:<20} level={} skills={} installed={} symlink={}",
                 agent.key,
                 agent.name,
                 enum_label(&agent.status),
+                agent.support_level.as_str(),
                 agent.skill_count,
                 agent.installed_skill_count,
                 enum_label(&agent.symlink_support)
@@ -1894,6 +2076,10 @@ fn cmd_skills_validate(ctx: &Ctx, args: ValidateArgs) -> CliResult<u8> {
         Some(agent) => resolve_agent_ids(&ctx.hub, &[agent])?.into_iter().next(),
         None => None,
     };
+    let verifier_agent_id = match args.verifier_agent {
+        Some(agent) => resolve_agent_ids(&ctx.hub, &[agent])?.into_iter().next(),
+        None => None,
+    };
     let run = ctx.hub.record_validation(ValidationRequest {
         capability_id,
         version_id: args.version,
@@ -1903,6 +2089,8 @@ fn cmd_skills_validate(ctx: &Ctx, args: ValidateArgs) -> CliResult<u8> {
         case_name: args.case_name,
         notes: args.notes,
         evidence: args.evidence,
+        verifier_agent_id,
+        verifier_role: args.role,
     })?;
     if ctx.json {
         ctx.emit_value(serde_json::to_value(&run)?);
@@ -1915,6 +2103,14 @@ fn cmd_skills_validate(ctx: &Ctx, args: ValidateArgs) -> CliResult<u8> {
             run.version_label,
             run.case_name
         );
+        if let Some(verifier) = &run.verifier_agent_key {
+            println!(
+                "  verifier: {} · role={} · version={}",
+                verifier,
+                run.verifier_role,
+                run.verifier_agent_version.clone().unwrap_or_else(|| "unknown".to_string())
+            );
+        }
     }
     Ok(EXIT_OK)
 }
@@ -2229,6 +2425,318 @@ fn cmd_mcp_distribute(ctx: &Ctx, args: McpDistributeArgs) -> CliResult<u8> {
                 print_result(&result);
             }
             Ok(result_exit_code(&result))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// collaboration (L1 MCP endpoint, L2 handoffs, project roots)
+// ---------------------------------------------------------------------------
+
+fn cmd_mcp_serve(ctx: &Ctx, args: McpServeArgs) -> CliResult<u8> {
+    // The MCP loop owns stdout exclusively: never print human text here, even
+    // when --json was not passed.
+    agenthub_core::collab::serve_stdio(&ctx.hub, args.project)?;
+    Ok(EXIT_OK)
+}
+
+fn cmd_collab(ctx: &Ctx, command: CollabCommand) -> CliResult<u8> {
+    match command {
+        CollabCommand::Bootstrap(args) => {
+            let agent_ids = resolve_agent_ids(&ctx.hub, &args.agents)?;
+            let skill = ctx.hub.collab_bootstrap_skill()?;
+            let plan = ctx.hub.plan_install(InstallRequest {
+                capability_id: skill.id.clone(),
+                version_id: None,
+                agent_ids,
+                strategy: Some(InstallStrategy::Copy),
+                force: args.force,
+            })?;
+            match gate_plan(&plan, args.dry_run, args.yes, args.force, ctx.json) {
+                Some(code) => {
+                    emit_plan_only(ctx, &plan)?;
+                    Ok(code)
+                }
+                None => {
+                    let result = ctx.hub.apply_operation(&plan.operation_id, args.force)?;
+                    if ctx.json {
+                        ctx.emit_value(json!({
+                            "applied": true,
+                            "skill": serde_json::to_value(&skill)?,
+                            "plan": serde_json::to_value(&plan)?,
+                            "result": serde_json::to_value(&result)?,
+                        }));
+                    } else {
+                        print_plan(&plan);
+                        println!();
+                        print_result(&result);
+                    }
+                    Ok(result_exit_code(&result))
+                }
+            }
+        }
+        CollabCommand::RegisterMcp(args) => cmd_collab_register_mcp(ctx, &args),
+    }
+}
+
+fn cmd_collab_register_mcp(ctx: &Ctx, args: &RegisterMcpArgs) -> CliResult<u8> {
+    let agent_ids = resolve_agent_ids(&ctx.hub, &args.agents)?;
+    let exe = std::env::current_exe().map_err(|err| {
+        agenthub_core::Error::msg(format!(
+            "cannot resolve the current agenthub binary: {err}"
+        ))
+    })?;
+    let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
+    let command = exe.to_string_lossy().to_string();
+    let server_args = vec!["mcp".to_string(), "serve".to_string()];
+    let existing = ctx
+        .hub
+        .mcp_servers()?
+        .into_iter()
+        .find(|server| server.name == args.name);
+    let matches_existing = existing.as_ref().is_some_and(|server| {
+        server.transport == McpTransport::Stdio
+            && server.command.as_deref() == Some(command.as_str())
+            && server.args == server_args
+    });
+    if !matches_existing && (!args.yes || args.dry_run) {
+        let message = format!(
+            "MCP server '{}' is not registered for this binary yet; re-run with --yes (without --dry-run) to create the definition and distribute it (command: {} mcp serve)",
+            args.name, command
+        );
+        if ctx.json {
+            ctx.emit_value(json!({
+                "applied": false,
+                "definitionCreated": false,
+                "name": args.name,
+                "command": command,
+                "args": server_args,
+                "message": message,
+            }));
+        } else {
+            println!("{message}");
+        }
+        return Ok(EXIT_PARTIAL);
+    }
+    let server = if matches_existing {
+        existing.expect("matches_existing implies an existing server")
+    } else {
+        ctx.hub.mcp_upsert(McpUpsertRequest {
+            id: existing.as_ref().map(|server| server.id.clone()),
+            name: args.name.clone(),
+            description: Some("AgentHub local collaboration MCP endpoint".to_string()),
+            transport: McpTransport::Stdio,
+            command: Some(command),
+            args: server_args,
+            url: None,
+            headers: Default::default(),
+            env_keys: Vec::new(),
+            credential_refs: Vec::new(),
+        })?
+    };
+    let plan = ctx.hub.mcp_plan_distribute(McpDistributeRequest {
+        server_id: server.id.clone(),
+        agent_ids,
+        force: args.force,
+    })?;
+    match gate_plan(&plan, args.dry_run, args.yes, args.force, ctx.json) {
+        Some(code) => {
+            emit_plan_only(ctx, &plan)?;
+            Ok(code)
+        }
+        None => {
+            let result = ctx.hub.apply_operation(&plan.operation_id, args.force)?;
+            if ctx.json {
+                ctx.emit_value(json!({
+                    "applied": true,
+                    "server": serde_json::to_value(&server)?,
+                    "plan": serde_json::to_value(&plan)?,
+                    "result": serde_json::to_value(&result)?,
+                }));
+            } else {
+                print_plan(&plan);
+                println!();
+                print_result(&result);
+            }
+            Ok(result_exit_code(&result))
+        }
+    }
+}
+
+fn resolve_project_path(project: Option<&Path>) -> PathBuf {
+    project
+        .map(|path| path.to_path_buf())
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+}
+
+fn cmd_handoff_list(ctx: &Ctx, args: HandoffListArgs) -> CliResult<u8> {
+    let project = resolve_project_path(args.project.project.as_deref());
+    let filter = HandoffListFilter {
+        status: args.status,
+        from_agent: args.from,
+        to_agent: args.to,
+        topic: args.topic,
+        query: args.query,
+        limit: args.limit,
+    };
+    let handoffs = ctx
+        .hub
+        .handoff_list_filtered(&project.to_string_lossy(), &filter)?;
+    if ctx.json {
+        ctx.emit(&handoffs)?;
+    } else if handoffs.is_empty() {
+        println!("No handoffs in {}", project.display());
+    } else {
+        for handoff in &handoffs {
+            let topic = handoff
+                .topic
+                .as_deref()
+                .map(|topic| format!(" [topic:{topic}]"))
+                .unwrap_or_default();
+            println!(
+                "{:<38} {:<16} {:<12} -> {:<12} {}{}",
+                handoff.id,
+                handoff.status,
+                handoff.from_agent,
+                handoff.to_agent.clone().unwrap_or_else(|| "-".to_string()),
+                handoff.goal,
+                topic
+            );
+        }
+    }
+    Ok(EXIT_OK)
+}
+
+fn cmd_handoff_show(ctx: &Ctx, id: &str, args: ProjectArgs) -> CliResult<u8> {
+    let project = resolve_project_path(args.project.as_deref());
+    let handoff = ctx.hub.handoff_read(&project.to_string_lossy(), id)?;
+    if ctx.json {
+        ctx.emit(&handoff)?;
+    } else {
+        print!("{}", agenthub_core::collab::render_handoff_markdown(&handoff));
+    }
+    Ok(EXIT_OK)
+}
+
+fn cmd_handoff_new(ctx: &Ctx, args: HandoffNewArgs) -> CliResult<u8> {
+    let project = resolve_project_path(args.project_args.project.as_deref());
+    let handoff = ctx.hub.handoff_write(
+        &project.to_string_lossy(),
+        HandoffWriteRequest {
+            id: args.id,
+            goal: args.goal,
+            status: args.status,
+            from_agent: args.from,
+            to_agent: args.to,
+            topic: args.topic,
+            parent_id: args.parent_id,
+            done: args.done,
+            changed_files: args.changed_files,
+            decisions: args.decisions,
+            open_questions: args.open_questions,
+            next_steps: args.next_steps,
+            verification: args.verification,
+        },
+    )?;
+    let similar = ctx.hub.handoff_similar(
+        &project.to_string_lossy(),
+        &handoff.goal,
+        handoff.topic.as_deref(),
+        Some(&handoff.id),
+    )?;
+    if ctx.json {
+        let mut value = serde_json::to_value(&handoff)?;
+        if let Some(object) = value.as_object_mut() {
+            object.insert(
+                "similarHandoffs".to_string(),
+                serde_json::to_value(&similar)?,
+            );
+        }
+        ctx.emit_value(value);
+    } else {
+        println!(
+            "Handoff {} saved under {}",
+            handoff.id,
+            agenthub_core::collab::handoff_dir(&project).display()
+        );
+        println!(
+            "  status={} from={} to={}",
+            handoff.status,
+            handoff.from_agent,
+            handoff.to_agent.clone().unwrap_or_else(|| "-".to_string())
+        );
+        if let Some(topic) = &handoff.topic {
+            println!("  topic: {topic}");
+        }
+        if let Some(parent_id) = &handoff.parent_id {
+            println!("  parent: {parent_id}");
+        }
+        println!("  goal: {}", handoff.goal);
+        if !similar.is_empty() {
+            println!(
+                "Similar handoff(s) already exist — consider updating one with --id instead of duplicating:"
+            );
+            for item in &similar {
+                println!("  {} [{}] {}", item.id, item.status, item.goal);
+            }
+        }
+    }
+    Ok(EXIT_OK)
+}
+
+fn cmd_projects(ctx: &Ctx, command: ProjectsCommand) -> CliResult<u8> {
+    match command {
+        ProjectsCommand::List => {
+            let roots = ctx.hub.project_roots()?;
+            if ctx.json {
+                ctx.emit(&roots)?;
+            } else if roots.is_empty() {
+                println!("No project roots registered.");
+            } else {
+                for root in &roots {
+                    println!("{}", root.display());
+                }
+            }
+            Ok(EXIT_OK)
+        }
+        ProjectsCommand::Add { path } => {
+            let canonical = std::fs::canonicalize(&path).map_err(|_| {
+                agenthub_core::Error::not_found(format!(
+                    "project root does not exist: {}",
+                    path.display()
+                ))
+            })?;
+            let mut roots = ctx.hub.project_roots()?;
+            roots.push(canonical);
+            let roots = ctx
+                .hub
+                .set_project_roots(roots.into_iter().map(|root| root.to_string_lossy().to_string()).collect())?;
+            if ctx.json {
+                ctx.emit(&roots)?;
+            } else {
+                println!("Registered project roots: {}", roots.join(", "));
+            }
+            Ok(EXIT_OK)
+        }
+        ProjectsCommand::Remove { path } => {
+            let canonical = std::fs::canonicalize(&path)
+                .map(|path| path.to_string_lossy().to_string())
+                .unwrap_or_else(|_| path.to_string_lossy().to_string());
+            let raw = path.to_string_lossy().to_string();
+            let roots: Vec<String> = ctx
+                .hub
+                .project_roots()?
+                .into_iter()
+                .map(|root| root.to_string_lossy().to_string())
+                .filter(|root| root != &canonical && root != &raw)
+                .collect();
+            let roots = ctx.hub.set_project_roots(roots)?;
+            if ctx.json {
+                ctx.emit(&roots)?;
+            } else {
+                println!("Registered project roots: {}", roots.join(", "));
+            }
+            Ok(EXIT_OK)
         }
     }
 }

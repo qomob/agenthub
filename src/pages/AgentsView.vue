@@ -383,6 +383,9 @@ function rootSummary(agent: AgentView): string {
               <span class="badge badge-outline">
                 {{ t('agents.skillRoots') }}: {{ rootSummary(agent) }}
               </span>
+              <span class="badge badge-outline" :title="t('agents.supportLevelHint')">
+                {{ t(`agents.supportLevels.${agent.supportLevel}`) }}
+              </span>
             </div>
 
             <div class="stack-sm">

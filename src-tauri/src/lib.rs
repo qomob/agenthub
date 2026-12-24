@@ -516,6 +516,37 @@ fn agent_health(
     state.run(|hub| hub.agent_health_report(record))
 }
 
+// Cross-agent collaboration: handoff notes stored in a registered project.
+#[tauri::command(rename_all = "snake_case")]
+fn handoff_list(
+    state: State<'_, AppState>,
+    project: String,
+    filter: Option<HandoffListFilter>,
+) -> ApiResult<Vec<HandoffSummary>> {
+    state.run_api(|hub| match filter {
+        Some(filter) => hub.handoff_list_filtered(&project, &filter),
+        None => hub.handoff_list(&project),
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn handoff_read(
+    state: State<'_, AppState>,
+    project: String,
+    id: String,
+) -> ApiResult<Handoff> {
+    state.run_api(|hub| hub.handoff_read(&project, &id))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn handoff_write(
+    state: State<'_, AppState>,
+    project: String,
+    request: HandoffWriteRequest,
+) -> ApiResult<Handoff> {
+    state.run_api(|hub| hub.handoff_write(&project, request))
+}
+
 // ---------------------------------------------------------------------------
 // Plugins & profiles
 // ---------------------------------------------------------------------------
@@ -695,6 +726,9 @@ pub fn run() {
             validations_list,
             validations_record,
             agent_health,
+            handoff_list,
+            handoff_read,
+            handoff_write,
             operations_apply,
             operations_rollback,
             operations_list,

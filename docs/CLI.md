@@ -84,3 +84,41 @@ $BIN --home "$AGENTHUB_HOME" doctor
 
 ---
 
+
+## 跨 Agent 协作底座（L1–L3，2026-12-24）
+
+> 完整设计、安全边界与 handoff/验证字段见 [COLLAB.md](COLLAB.md)。
+
+```bash
+# 项目根（handoff 与项目级扫描都要求项目已登记）
+$BIN projects list [--json]
+$BIN projects add /path/to/project
+$BIN projects remove /path/to/project
+
+# L1：本地 MCP 工具端点（stdio JSON-RPC，供 Codex/DSH/ZCode 等作为 MCP client 启动）
+$BIN mcp serve
+$BIN mcp serve --project /path/to/registered-project
+
+# L1：把 AgentHub 引导技能导入中央库并分发到指定 Agent（先计划，--yes 才写）
+$BIN collab bootstrap --agents codex,zcode --dry-run
+$BIN collab bootstrap --agents codex,zcode --yes
+$BIN collab register-mcp --agents codex,zcode --dry-run   # 只检查/预览自身 MCP 端点定义（不写）
+$BIN collab register-mcp --agents codex,zcode --yes       # 定义 agenthub MCP 端点并分发到目标 Agent
+
+# L2：跨 Agent 交接单（写入 <project>/.agenthub/handoffs/<id>.json|md）
+$BIN handoff new --project /path/to/project --goal "继续完成迁移" --from codex --to zcode \
+  --status in_progress --topic migration-v5 --parent-id <上一份-handoff-id> \
+  --done "解析器已完成" --changed-file "src/parser.rs" \
+  --decision "保留旧 schema" --open-question "MCP 是否同步更新？" \
+  --next-step "跑迁移测试" --verification "cargo test 通过"
+$BIN handoff list --project /path/to/project [--json] \
+  [--status in_progress] [--from codex] [--to zcode] [--topic migration-v5] \
+  [--query "迁移"] [--limit 20]
+$BIN handoff show <id> --project /path/to/project [--json]
+# 说明：--topic 是任务线标签；--parent-id（别名 --parent）链接上一份交接并继承 topic；
+#       handoff new --json / MCP write 返回顶层 similarHandoffs，提示更新已有交接而非重复新建。
+
+# L3：跨 Agent 验证证据（verifier 可以是另一个 Agent；角色 implemented/reviewed/tested/verified）
+$BIN skills validate <skill> --agent codex --verifier-agent dsh --role reviewed \
+  --case "跨 Agent 复核" --status passed
+```

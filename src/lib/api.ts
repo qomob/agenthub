@@ -19,6 +19,10 @@ import type {
   DependencyReport,
   DiscoveredMcp,
   DoctorReport,
+  Handoff,
+  HandoffListFilter,
+  HandoffSummary,
+  HandoffWriteRequest,
   HealthOverview,
   ImpactRequest,
   ImportRequest,
@@ -321,6 +325,17 @@ export const api = {
     }),
   optimizerSimulate: (actions: ScenarioAction[]) =>
     callApi<OptimizerScenarioResult>('optimizer_simulate', { actions }),
+
+  // Collaboration layer (L2 handoffs)
+  handoffList: (project: string, filter?: HandoffListFilter) =>
+    callApi<HandoffSummary[]>(
+      'handoff_list',
+      filter ? { project, filter } : { project },
+    ),
+  handoffRead: (project: string, id: string) =>
+    callApi<Handoff>('handoff_read', { project, id }),
+  handoffWrite: (project: string, request: HandoffWriteRequest) =>
+    callApi<Handoff>('handoff_write', { project, request }),
 }
 
 export type Api = typeof api

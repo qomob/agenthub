@@ -48,12 +48,16 @@ pub fn derive_health(
                 .filter(|version| !version.trim().is_empty())
         });
 
+    // Evidence recorded with a verifier agent whose version has since changed
+    // is stale: it stays visible in the run list but must not count as
+    // verification for the current version.
+    let stale_count = validations.iter().filter(|run| run.stale).count();
     let relevant: Vec<&ValidationRun> = match current_version {
         Some(version) => validations
             .iter()
-            .filter(|run| run.version_id == version)
+            .filter(|run| run.version_id == version && !run.stale)
             .collect(),
-        None => validations.iter().collect(),
+        None => validations.iter().filter(|run| !run.stale).collect(),
     };
 
     // 1. Any failed run for the current version is fatal evidence.
@@ -143,6 +147,12 @@ pub fn derive_health(
                 .collect::<Vec<&str>>()
                 .join(", ")
         ));
+        if stale_count > 0 {
+            reasons.push(format!(
+                "存在 {} 条过期验收证据（验证所用 Agent 已升级，需重新验证）",
+                stale_count
+            ));
+        }
         return (HealthState::Unverified, reasons);
     }
 
@@ -162,6 +172,12 @@ pub fn derive_health(
         "已安装但尚未通过当前版本手动验收的 Agent: {}",
         installed.join(", ")
     ));
+    if stale_count > 0 {
+        reasons.push(format!(
+            "存在 {} 条过期验收证据（验证所用 Agent 已升级，需重新验证）",
+            stale_count
+        ));
+    }
     (HealthState::Unverified, reasons)
 }
 
@@ -248,6 +264,12 @@ mod tests {
             evidence: String::new(),
             actor: "tester".to_string(),
             created_at: "2026-01-01T00:00:00Z".to_string(),
+            verifier_agent_id: None,
+            verifier_agent_key: None,
+            verifier_agent_name: None,
+            verifier_agent_version: None,
+            verifier_role: "verified".to_string(),
+            stale: false,
         }
     }
 

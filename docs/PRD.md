@@ -16,7 +16,7 @@
 **不是**：
 
 - 不是 Skill 市场（不提供下载源、不做排行/推荐）；
-- 不是 Agent 运行时（不执行 skill 里的脚本、不启动 MCP server）；
+- 不是 Agent 运行时（不执行 skill 里的脚本、不管理/运行第三方 MCP server）；自 2026-12-24 起提供自己的本地 stdio MCP **工具端点** `agenthub mcp serve`（只读为主；写操作只生成待人工批准的计划，见 [COLLAB.md](COLLAB.md)）；
 - 不是自动安全认证服务（静态审计是规则引擎，不是完备安全证明）；
 - 不是云同步工具（MVP 不做多设备、不做 Git 备份）；
 - 不是通用文件同步器（只管理白名单内、有适配器证据的路径）。
@@ -78,7 +78,7 @@ MVP **不面向**团队协作、企业管控、非 macOS 平台。
 
 | 子项 | 状态 | 说明 |
 |---|---|---|
-| **11 个内置适配器检测** | ✅ | `sync_agents()` 每次列表前刷新（`service.rs:132-169`） |
+| **40 个内置适配器检测** | ✅ | `sync_agents()` 每次列表前刷新（`service.rs:132-169`）；11 手写 + 29 声明式（后者真机验证前为 `VerificationRequired`，支持等级最高 L3） |
 | Qwen Work（千问工作） | ✅ | 本机 VERIFIED：`QwenWorkCN.app` 1.3.1、`~/.qwenworkcn/skills`（31 技能）、`~/.qwenworkcn/mcp.json`；插件只读；symlink/热加载/MCP 生效方式 VR |
 | Doubao Work（豆包工作） | ⚠️ 部分 | 本机 NOT_INSTALLED；存在时状态 VerificationRequired；无全局根，workspace `.user_skills`；MCP/插件 manual-only；需注册 custom root 才可分发 |
 | 展示 evidence（真实路径） | ✅ | `Detection.evidence`，`doctor()` 输出 |
@@ -377,7 +377,7 @@ CLI 验收时加 `--home /tmp/agenthub-accept/home`（等价于 `AGENTHUB_HOME`�
 
 | 维度 | 标准 | 当前 |
 |---|---|---|
-| 覆盖 | 至少 3 个本机 Agent 可检测、可读、可分发 | 代码支持 **11 个**；本机真实证据：11 个适配器中 Qwen installed、Doubao not_installed，扫描 396 技能（Qwen 31） |
+| 覆盖 | 至少 3 个本机 Agent 可检测、可读、可分发 | 代码支持 **40 个适配器**（11 手写 + 29 声明式，后者真机验证前为 VerificationRequired）；本机真实证据：11 个手写适配器中 Qwen installed、Doubao not_installed，扫描 396 技能（Qwen 31） |
 | 安全 | 不覆盖非托管目标；任何失败可恢复；不读取凭据文件内容 | 代码具备；MCP env 计划已脱敏；真实 Mac 验收未覆盖失败注入 |
 | 可解释 | 每次操作有计划、结果、快照、错误原因 | 具备（缺 import/scan 记录） |
 | 可用 | GUI 完成「扫描 → 发现 → 批量入库 → 分发 → 更新 → 回滚」 | **已达成**：真实 396→112/111 批量采纳 + 第一轮安装/回滚；GUI 人工验收；自动化 GUI 回归待补 |

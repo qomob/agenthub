@@ -8,8 +8,8 @@
 ## 0. 结论摘要
 
 1. Adapter 是**只读描述层**：只回答「检测信号、skill 根、安装根、MCP 目标、项目根、插件发现、symlink/插件支持」，不执行写入（`adapters/mod.rs:1-8`）。
-2. **11 个内置适配器**：Codex、ChatGPT、TRAE (International)、TRAE CN、ZCode、WorkBuddy、DSH、Claude Code、Cursor、Qwen Work（千问工作）、Doubao Work（豆包工作）（`builtin.rs:22-35`）。
-3. **真正具备可用安装根**的只有：Codex、TRAE、TRAE CN、ZCode、WorkBuddy、DSH；ChatGPT 明确 `Unsupported`；Claude Code / Cursor 为 `VerificationRequired`（安装路径存在但未验证）。
+2. **40 个内置适配器**：11 个手写（Codex、ChatGPT、TRAE (International)、TRAE CN、ZCode、WorkBuddy、DSH、Claude Code、Cursor、Qwen Work、Doubao Work）**+ 29 个声明式目录**（`adapters/declarative.rs`，P0–P2，见 §3.6）。
+3. **可写安装根**：11 个手写中的 Codex、TRAE、TRAE CN、ZCode、WorkBuddy、DSH、Claude Code、Cursor、Qwen Work 都有 install roots（Claude Code / Cursor 已从 reserved 升级为正式适配器，检测状态 `Installed`，支持等级 L3）；ChatGPT 为 `Unsupported`/manual；Doubao Work 无全局根。29 个声明式适配器均声明 install roots，但真机验证前状态为 **`VerificationRequired`**、`verified=false`、支持等级 ≤ L3。
 4. 写入统一由 `ops`/`mcp` 完成；adapter 不碰文件。因此「新增 Agent」= 实现 trait + 注册 + 补证据 + 补测试，不需要改执行器。
 5. **已验证实现**：DSH 的 `symlink_support` 已按本机证据改为 `Supported`（`builtin.rs:725-729`），因此 DSH 目标使用 symlink 时不会再被降级为 copy。
 6. **未闭合风险**：Codex 的 `detect()` 只检查 `~/.codex` 或 `Codex.app` 是否存在，**没有按 `CFBundleName` 区分** ChatGPT.app 与 Codex.app；兼容性报告 §0.8 指出的同 bundle id 风险尚未在代码里闭合（`builtin.rs:118-125`）。
@@ -98,17 +98,17 @@ resolved_mcp_targets(home):
 | **manual**（手动） | 无本地文件入口，只能在目标应用内操作 | 只读展示 + 引导/导出 | ChatGPT（`plugin_support=ManualOnly`） |
 | **discovery-only**（只读发现） | 能发现，但不写入目标 | 展示 | TRAE/TRAE CN/WorkBuddy/DSH/Claude Code 的插件；技能仍可 file 安装 |
 | **unsupported** | 明确不支持 | 灰置/隐藏写入入口 | ChatGPT 的本地 skill/MCP |
-| **verification-required** | 路径/行为只有间接证据，需实测 | 禁用或强提示后允许 | Claude Code、Cursor（`AgentStatus::VerificationRequired`） |
+| **verification-required** | 路径/行为只有间接证据，需实测 | 禁用或强提示后允许 | 29 个声明式适配器（真机验证前全部，见 §3.6） |
 
-> 注意：`plan_install` 把 `Installed` **和** `VerificationRequired` 都视为可安装（`service.rs:966-968`）。因此 Claude Code / Cursor 目前**会真的写入** `~/.claude/skills` / `~/.cursor/skills`，只是检测状态标为「需验证」。这是产品决策点，必须在 UI 上明确提示。
+> 注意：`plan_install` 把 `Installed` **和** `VerificationRequired` 都视为可安装（`service.rs:966-968`）。因此声明式适配器在真机验证前**会真的写入**其声明的 install root，只是检测状态标为「需验证」、UI 显示 L2/L3 支持等级。这是产品决策点，必须在 UI 上明确提示。
 
 ### 2.2 symlink 支持
 
 | 值 | 含义 | 代码来源 |
 |---|---|---|
-| `Supported` | 有直接证据表明目标 Agent 会跟随 symlink | 当前没有任何适配器使用（DSH 证据已 VERIFIED，但代码仍写 `Unverified`） |
+| `Supported` | 有直接证据表明目标 Agent 会跟随 symlink | DSH |
 | `Unsupported` | 明确不跟随 | ChatGPT |
-| `Unverified` | 无直接证据；创建后需人工确认发现结果 | Codex、TRAE、TRAE CN、ZCode、WorkBuddy、DSH、Claude Code、Cursor |
+| `Unverified` | 无直接证据；创建后需人工确认发现结果 | Codex、TRAE、TRAE CN、ZCode、WorkBuddy、Claude Code、Cursor、全部声明式适配器 |
 
 `plan_install` 的行为：`Unsupported` 自动改 copy 并加 warning；`Unverified` 保留 symlink，但 warning 明确要求人工确认；`Supported` 直接执行（`service.rs:949-965`）。
 
@@ -121,11 +121,23 @@ resolved_mcp_targets(home):
 | `DiscoveryOnly` | 只读发现 | TRAE、TRAE CN、WorkBuddy、DSH、Claude Code |
 | `ManualOnly` | 只能应用内手动管理 | ChatGPT |
 | `Unsupported` | 无插件概念 | 无 |
-| `Unverified` | 未确认 | ZCode、Cursor |
+| `Unverified` | 未确认 | ZCode、Cursor、全部声明式适配器 |
+
+### 2.4 支持等级（`SupportLevel` / `AgentView.supportLevel`）
+
+| 等级 | 含义 | 判定 |
+|---|---|---|
+| **L0** | 检测 | 无 skill 根、无 MCP 目标（如 ChatGPT） |
+| **L1** | 只读扫描 | 有 skill roots，无 install roots（如 Doubao Work） |
+| **L2** | 技能部署 | 有 install roots（copy/symlink + 快照回滚） |
+| **L3** | MCP 管理/分发 | 声明了 codec 受支持的 MCP 目标（`json:*` / `toml:mcp_servers`） |
+| **L4** | 真机验证 | 在真实主机上产出证据的适配器（`AgentSpec.verified` / 手写实证适配器） |
+
+约束：声明式适配器在 `verified=false` 时**不可能**达到 L4；`support_level()` 由声明能力推导（MCP → L3，install root → L2，scan-only → L1，否则 L0）。MCP 缺失（如 OpenCode 的 typed schema、YAML 系 Agent）单独体现在 `mcp_targets` 与其 notes 中，不虚报 L3。
 
 ---
 
-## 3. 当前 11 个适配器矩阵（代码事实）
+## 3. 当前 40 个适配器矩阵（代码事实）
 
 > 「安装根」一列决定 `plan_install` 的落点；「MCP 目标」一列决定能否分发 MCP；「symlink」列是代码声明值，不是实测值。
 
@@ -221,6 +233,48 @@ resolved_mcp_targets(home):
 
 ---
 
+### 3.6 声明式适配器目录（2026-12-24，P0–P2，`adapters/declarative.rs`）
+
+**证据来源**：上游官方文档 + 同类开源工具的适配器清单（`xingkongliang/skills-manager` 的 `tool_adapters.rs`、`farion1231/cc-switch` 的 `mcp/*.rs` 与各 `*_config.rs`、`RealZST/HarnessKit` 的 `adapter/*.rs`，均以 2026-12-24 的快照为准）。**没有本机真机证据**，因此全部 `verified: false`：`detect()` 命中时返回 `VerificationRequired`，`support_level()` 最高 L3（有 MCP）或 L2（仅技能）。真机验证后把对应 `AgentSpec.verified` 置 `true` 并补 `docs/compat-evidence/` 证据。
+
+| key | 名称 | 等级 | 全局技能根（scan） | 安装根（install） | MCP 目标（全局；项目） |
+|---|---|---|---|---|---|
+| `gemini-cli` | Gemini CLI | L3 | `~/.gemini/skills`, `~/.agents/skills` | `~/.gemini/skills` | `~/.gemini/settings.json`（`json:mcpServers@gemini`，stdio/http/sse：`httpUrl`/`url`、无 `type`） |
+| `opencode` | OpenCode | L3 | `~/.config/opencode/skills`, `~/.agents/skills` | `~/.config/opencode/skills` | `~/.config/opencode/opencode.json[c]`（`json:mcp@opencode`，`type: local/remote`；有 `.jsonc` 优先，注释不保留） |
+| `copilot-cli` | GitHub Copilot CLI | L3 | `~/.copilot/skills`, `~/.agents/skills` | `~/.copilot/skills` | `~/.copilot/mcp-config.json`（`json:mcpServers@copilot`，stdio `type:"local"` + http/sse） |
+| `cline` | Cline | L2 | `~/.agents/skills` | `~/.agents/skills` | 未声明：MCP 在 VS Code globalStorage |
+| `goose` | Goose | L2 | `~/.config/goose/skills` | `~/.config/goose/skills` | 未声明：`config.yaml` |
+| `crush` | Crush | L2 | `~/.config/crush/skills` | `~/.config/crush/skills` | 未声明：自定义 JSON |
+| `kimi-code` | Kimi Code | L3 | `~/.kimi-code/skills` | `~/.kimi-code/skills` | `~/.kimi-code/mcp.json`（stdio/http/sse） |
+| `minimax-code` | MiniMax Code | L3 | `~/.minimax/skills`, `~/.agents/skills` | `~/.minimax/skills` | `~/.minimax/mcp.json` |
+| `codebuddy` | CodeBuddy CLI | L3 | `~/.codebuddy/skills` | `~/.codebuddy/skills` | 首存在：`~/.codebuddy/.mcp.json` → `mcp.json` → `~/.codebuddy.json` |
+| `qoder` | Qoder CLI | L3 | `~/.qoder/skills`, `~/.agents/skills` | `~/.qoder/skills` | `~/.qoder/settings.json` |
+| `qoder-cn` | Qoder CN | L3 | `~/.qoder-cn/skills`, `~/.agents/skills` | `~/.qoder-cn/skills` | `~/.qoder-cn/settings.json` |
+| `qwen-code` | Qwen Code | L3 | `~/.qwen/skills`, `~/.agents/skills` | `~/.qwen/skills` | `~/.qwen/settings.json`（`json:mcpServers@gemini`，stdio/http/sse：`httpUrl`/`url`、无 `type`） |
+| `iflow` | iFlow CLI | L2 | `~/.iflow/skills` | `~/.iflow/skills` | 未声明 |
+| `antigravity` | Antigravity | L3 | `~/.gemini/config/skills`, `~/.gemini/antigravity/skills`, `~/.agents/skills` | `~/.gemini/config/skills` | `~/.gemini/config/mcp_config.json` |
+| `grok-build` | Grok Build | L3 | `~/.grok/skills`, `~/.agents/skills` | `~/.grok/skills` | `~/.grok/config.toml`（`toml:mcp_servers`，stdio/sse） |
+| `pi` | Pi | L3 | `~/.pi/agent/skills`, `~/.agents/skills` | `~/.pi/agent/skills` | `~/.pi/agent/mcp.json`（stdio/http/streamable） |
+| `omp` | Oh My Pi | L3 | `~/.omp/agent/skills`, `~/.omp/agent/managed-skills`, `~/.agents/skills` | `~/.omp/agent/skills` | `~/.omp/agent/mcp.json` |
+| `hermes` | Hermes Agent | L2 | `~/.hermes/skills`, `~/.hermes/skills/local` | `~/.hermes/skills` | 未声明：`config.yaml` |
+| `openclaw` | OpenClaw | L2 | `~/.openclaw/skills`, `~/.openclaw/workspace/skills`, `~/.agents/skills` | `~/.openclaw/skills` | 未声明：JSON5 shorthand |
+| `windsurf` | Windsurf | L3 | `~/.codeium/windsurf/skills`, `~/.agents/skills` | `~/.codeium/windsurf/skills` | `~/.codeium/windsurf/mcp_config.json`（`json:mcpServers@windsurf`，stdio 标准；远端 `serverUrl`） |
+| `kiro` | Kiro CLI | L3 | `~/.kiro/skills` | `~/.kiro/skills` | `~/.kiro/settings/mcp.json` |
+| `droid` | Droid | L2 | `~/.factory/skills` | `~/.factory/skills` | 未声明 |
+| `amp` | Amp | L2 | `~/.config/agents/skills` | `~/.config/agents/skills` | 未声明 |
+| `openhands` | OpenHands | L2 | `~/.openhands/skills` | `~/.openhands/skills` | 未声明 |
+| `warp` | Warp | L2 | `~/.agents/skills` | `~/.agents/skills` | 未声明 |
+| `kilo-code` | Kilo Code | L2 | `~/.kilocode/skills` | `~/.kilocode/skills` | 未声明 |
+| `roo-code` | Roo Code | L2 | `~/.roo/skills` | `~/.roo/skills` | 未声明 |
+| `continue` | Continue | L2 | `~/.continue/skills` | `~/.continue/skills` | 未声明：`config.yaml` |
+| `agents-shared` | Shared Agent Skills (`.agents`) | L2 | `~/.agents/skills` | `~/.agents/skills` | 未声明：共享 MCP 无统一 schema |
+
+**项目级根**：各 spec 的 `project_skill_roots` / `project_mcp_targets` 定义在 `AgentSpec`；常见模式为 `<project>/.<agent>/skills` 与 `<project>/.agents/skills`（共享根）。`agents-shared` 是 P2 通用标准适配器：用于覆盖遵守 `~/.agents/skills` / `<project>/.agents/skills` 约定的长尾 Agent，不需要为每个 Agent 写一个适配器。
+
+**验收测试**：`crates/agenthub-core/tests/adapters_catalog.rs` 对全部 29 个 spec 断言：唯一 id/key、MCP format 受支持、install root ⊆ skill root、空 home 不误报、`verified=false` 不能到 L4；并对 Gemini CLI 的 JSON MCP 往返、Grok Build 的 TOML MCP 往返、CodeBuddy 的路径解析、Copilot CLI 的远端/stdio 门禁、Grok Build 的无关配置保留做了端到端测试。
+
+---
+
 ## 4. 新增 Agent 的步骤与验收清单
 
 ### 4.1 步骤
@@ -230,16 +284,18 @@ resolved_mcp_targets(home):
    - 全局与项目级 skill 根，哪个是**可写安装根**；
    - MCP 文件路径、顶层键、支持传输；
    - symlink / 热加载 / 插件能力的证据等级。
-2. **实现**：在 `adapters/builtin.rs` 增加 `struct XxxAdapter`，实现 `AgentAdapter`：
-   - `detect()` 必须返回 `evidence`（真实存在路径）；只有间接线索时返回 `Detection` 但把状态设为 `VerificationRequired`；
+2. **实现**：优先走声明式目录——在 `adapters/declarative.rs` 的 `SPECS` 中增加一个 `AgentSpec`（路径、format、transport、等级由 `SpecAdapter` 统一推导）；确需自定义行为（多路径解析、插件发现）时再在 `adapters/builtin.rs` 增加 `struct XxxAdapter` 并实现 `AgentAdapter`：
+   - `detect()` 必须返回 `evidence`（真实存在路径）；只有间接线索时返回 `Detection` 但把状态设为 `VerificationRequired`（声明式默认如此）；
    - `skill_roots()` 与 `install_roots()` 分离，只读目录不要放进 install_roots；
-   - `mcp_target_specs()` 的 `format` 必须落在已支持 codec 内（`json:*` 或 `toml:mcp_servers`），传输必须真实。
-3. **注册**：加入 `all_adapters()`（`builtin.rs:22-34`）。`find_adapter()` 同时按 `key`/`id` 匹配（`builtin.rs:36-38`）。
+   - `mcp_target_specs()` 的 `format` 必须落在已支持 codec 内（`json:*` 或 `toml:mcp_servers`），传输必须真实；
+   - 实现 `support_level()`：L0–L4 定义见 §2.4，无真机证据不得声明 L4。
+3. **注册**：声明式 spec 由 `declarative_adapters()` 自动加入 `all_adapters()`；手写适配器手动加入（`builtin.rs:22-39`）。`find_adapter()` 同时按 `key`/`id` 匹配。
 4. **文档**：更新本文件 §3 矩阵；在 `docs/AGENT-COMPATIBILITY.md` 补证据链接；更新 README 功能状态。
 5. **测试**：至少覆盖
    - `detect()` 对「装了 / 没装 / 只有历史配置」三种 fixture 的返回；
    - `resolved_skill_roots()` 去重与 custom root 追加；
-   - `mcp_target_specs()` 的 format/transport 与真实文件样例（用 `docs/compat-evidence/` 的脱敏片段）。
+   - `mcp_target_specs()` 的 format/transport 与真实文件样例（用 `docs/compat-evidence/` 的脱敏片段）；
+   - `tests/adapters_catalog.rs` 的 catalog 一致性测试自动覆盖声明式 spec（唯一 key/id、format 合法、install ⊆ skill、等级约束、空 home 不误报）。
 6. **验收**：`./scripts/cargo.sh test -p agenthub-core` 通过；`doctor()` 能列出该 Agent 的 evidence；在测试 home（`AGENTHUB_HOME`）下 import → plan → apply → rollback 全链路可跑（不碰真实 Agent 目录）。
 
 ### 4.2 验收清单
@@ -275,9 +331,13 @@ resolved_mcp_targets(home):
 | `json:mcpServers` | `mcpServers` | `serde_json`（`read_entries`） | `serde_json::to_string_pretty` + 原子写 | Codex 项目、TRAE、WorkBuddy、Claude、Cursor |
 | `json:mcp.servers` | `mcp.servers` | 同上（按 `.` 拆段） | 同上 | ZCode 全局 |
 | `json:<任意路径>` | 任意点路径 | 同上 | 同上 | 预留扩展 |
-| `toml:mcp_servers` | `[mcp_servers.<name>]` | `toml_edit` | `toml_edit` + 原子写 | Codex 全局 |
+| `json:<路径>@gemini` | 任意点路径 | 同上（`.jsonc` 走 JSONC 清洗） | 同上 | Gemini CLI、Qwen Code：stdio `{command,args,env}`；HTTP `{httpUrl}`；SSE `{url}`；不写 `type` |
+| `json:<路径>@copilot` | 任意点路径 | 同上 | 同上 | Copilot CLI：stdio `type:"local"`；远端 `type:"http"|"sse"` |
+| `json:<路径>@opencode` | 任意点路径（`mcp`） | 同上（`.jsonc` 容忍注释/尾逗号） | 同上（重写为严格 JSON，**不保留注释**） | OpenCode：`{type:"local",command:[cmd,...args],environment}` / `{type:"remote",url,headers}` |
+| `json:<路径>@windsurf` | 任意点路径 | 同上 | 同上 | Windsurf：stdio 标准；远端 `serverUrl` |
+| `toml:mcp_servers` | `[mcp_servers.<name>]` | `toml_edit` | `toml_edit` + 原子写 | Codex 全局、Grok Build |
 
-实现：`mcp.rs:23`、`mcp.rs:111-122`、`mcp.rs:142-258`。`supported_format()` 接受任何 `json:` 前缀，因此新 JSON 键路径无需改代码；TOML 只有固定一种。
+实现：`mcp.rs` 的 `schema_for()` / `entry_view()` / `build_entry()`。`supported_format()` 接受 `json:<路径>`、`json:<路径>@<schema>`（schema ∈ `gemini|copilot|opencode|windsurf`）与 `toml:mcp_servers`；未知 schema 拒绝。`entry_view()` 负责把各 Agent 的原生条目归一化为统一模型（供 `discover` / `import`），`build_entry()` 负责反向生成原生条目。
 
 ### 6.2 条目构建规则（`mcp.rs:426-471`）
 
@@ -291,11 +351,14 @@ resolved_mcp_targets(home):
 
 `env` 的值来自 Keychain；`headers` 的值来自 `mcp_definitions.headers`（明文）。**没有脱敏层**。
 
+> `@gemini` / `@copilot` / `@opencode` / `@windsurf` 以上表为基准覆盖字段名与 `type` 值；其余（Keychain 重建、快照、CAS、校验）逻辑不变。这些 schema 变体是**基于上游文档与同类工具实现**做的，尚未在真实主机上逐一验证（对应适配器 `verified=false`）。
+
 ### 6.3 保真写入的边界（重要）
 
 | 场景 | 行为 | 保真程度 |
 |---|---|---|
 | JSON 文件已有其他键 | 反序列化整份 → 改目标路径 → pretty 序列化 | 键/值保留，**缩进、空行、注释、键顺序可能变化**（`preserve_order` 只保插入顺序） |
+| `.jsonc` 文件（OpenCode） | 读取时清洗 `//`、`/* */` 注释与尾逗号后按严格 JSON 解析；写回为严格 JSON | 键/值保留，**注释会丢失**（适配器 notes 已标注；建议以 `opencode.json` 保留注释） |
 | JSON 文件语法损坏 | `read_entries` 报错；写回前再次解析失败则拒绝覆盖（`mcp.rs:213-216`） | 不会破坏原文件 |
 | TOML 文件已有注释/其他表 | `toml_edit` 原地修改 `mcp_servers` 表 | 未触及部分**保留注释与格式**（`mcp.rs:230-253`） |
 | TOML 文件语法损坏 | 拒绝覆盖并返回错误 | 不会破坏原文件 |
@@ -316,6 +379,7 @@ resolved_mcp_targets(home):
 | DSH | 无 codec；MCP 完全不可分发 |
 | 全局 TRAE MCP | 未建模（只有项目级 `.trae/mcp.json`） |
 | ChatGPT | 无本地配置，永不写入 |
+| Gemini CLI / Qwen Code / Copilot CLI / OpenCode / Windsurf schema 变体 | 字段映射来自上游文档 + 同类工具实现（2026-12-24）；wire 格式由 fixture 测试锁定，真实 Agent 读取效果待真机验证 |
 
 ---
 

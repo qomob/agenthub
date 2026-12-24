@@ -44,21 +44,34 @@ fn find_pre_v3_backup(home: &std::path::Path) -> Option<std::path::PathBuf> {
 }
 
 #[test]
-fn fresh_open_migrates_to_v4_with_stack_tables_and_backup() {
+fn fresh_open_migrates_to_v5_with_stack_tables_and_backup() {
     let f = Fixture::new();
     let hub = f.hub();
-    assert_eq!(user_version(&hub), 4, "fresh fixture migrates through v4");
+    assert_eq!(user_version(&hub), 5, "fresh fixture migrates through v5");
     for table in ["stack_items", "stack_detections", "subscription_records"] {
         assert!(
             table_exists(&hub, table),
             "{table} must exist after migration"
         );
     }
+    // SCHEMA_V5 adds cross-agent verifier provenance to validation_runs.
+    for column in ["verifier_agent_id", "verifier_agent_version", "verifier_role"] {
+        let present: i64 = hub
+            .db()
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('validation_runs') WHERE name = ?1",
+                [column],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(present, 1, "validation_runs.{column} must exist after v5");
+    }
     hub.db()
         .integrity_check()
-        .expect("integrity check after v4");
+        .expect("integrity check after v5");
 
-    // Every migration (including the fresh-open v4 run) must leave a
+    // Every migration (including the fresh-open run) must leave a
     // pre-migration backup with a readable manifest behind.
     let backup = find_pre_v3_backup(&f.home).expect("v4 migration must produce a backup");
     let manifest = std::fs::read_to_string(backup.parent().unwrap().join("manifest.json")).unwrap();
@@ -68,6 +81,19 @@ fn fresh_open_migrates_to_v4_with_stack_tables_and_backup() {
         manifest.contains("sha256"),
         "manifest must record the snapshot digest"
     );
+    // v4 -> v5 also takes its own pre-migration backup.
+    let v4_backup = {
+        let backups = f.home.join(".agenthub/backups");
+        std::fs::read_dir(&backups)
+            .unwrap()
+            .flatten()
+            .find(|entry| entry.file_name().to_string_lossy().starts_with("pre-migration-v4-"))
+            .map(|entry| entry.path().join("agenthub.db"))
+    };
+    let v4_backup = v4_backup.expect("v5 migration must produce a v4 backup");
+    let manifest = std::fs::read_to_string(v4_backup.parent().unwrap().join("manifest.json")).unwrap();
+    assert!(manifest.contains("\"from_version\": 4"), "got: {manifest}");
+    assert!(manifest.contains("\"to_version\": 5"), "got: {manifest}");
 }
 
 #[test]
@@ -271,7 +297,7 @@ fn migration_failure_mid_way_rolls_back_partial_ddl() {
     drop(conn);
     let hub = agenthub_core::AgentHub::open(agenthub_core::CoreConfig::for_home(&home2_root))
         .expect("migration succeeds after the obstruction is removed");
-    assert_eq!(user_version(&hub), 4, "re-migration to v4 succeeds");
+    assert_eq!(user_version(&hub), 5, "re-migration to v5 succeeds");
     assert!(table_exists(&hub, "stack_items"));
     hub.db()
         .integrity_check()
@@ -299,7 +325,7 @@ fn restore_pre_migration_backup_downgrades_and_re_migrates() {
     // DATA_MODEL §6.
     let f = Fixture::new();
     let hub = f.hub();
-    assert_eq!(user_version(&hub), 4);
+    assert_eq!(user_version(&hub), 5);
     let backup_db = find_pre_v3_backup(&f.home).expect("pre-migration-v3 backup must exist");
     drop(hub); // close the connection before replacing the file
 
@@ -328,7 +354,7 @@ fn restore_pre_migration_backup_downgrades_and_re_migrates() {
 
     // Reopening must migrate to v4 again and the module must work.
     let hub = f.hub();
-    assert_eq!(user_version(&hub), 4, "reopen re-migrates v3 -> v4");
+    assert_eq!(user_version(&hub), 5, "reopen re-migrates v3 -> v5");
     hub.stack_refresh_detections()
         .expect("stack module works after recovery");
     assert!(table_exists(&hub, "stack_items"));
@@ -342,7 +368,7 @@ fn reopening_a_v4_database_never_degrades_or_rewrites_it() {
     // and leaves user_version untouched.
     let f = Fixture::new();
     let hub = f.hub();
-    assert_eq!(user_version(&hub), 4);
+    assert_eq!(user_version(&hub), 5);
     let before = user_version(&hub);
     drop(hub);
 

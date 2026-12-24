@@ -10,6 +10,7 @@
 
 mod common;
 
+use agenthub_core::adapters::all_adapters;
 use agenthub_core::contract::{ApiError, ErrorCode};
 use agenthub_core::error::Error;
 use agenthub_core::model::*;
@@ -53,13 +54,14 @@ fn refresh_creates_items_and_is_idempotent() {
     // A fresh fixture home: every built-in adapter produces a detection
     // (installed or not), so the first refresh creates one item per adapter
     // (rule ③) and attaches none to pre-existing items.
+    let expected_agents = all_adapters().len();
     let first = hub.stack_refresh_detections().unwrap();
-    assert_eq!(first.detections_total, 11);
-    assert_eq!(first.items_created, 11);
+    assert_eq!(first.detections_total, expected_agents);
+    assert_eq!(first.items_created, expected_agents);
     assert_eq!(first.items_attached, 0);
 
     let items = hub.stack_items().unwrap();
-    assert_eq!(items.len(), 11);
+    assert_eq!(items.len(), expected_agents);
     for view in &items {
         assert_eq!(view.source, "detected");
         assert!(!view.confirmed);
@@ -75,7 +77,7 @@ fn refresh_creates_items_and_is_idempotent() {
                 .iter()
                 .filter(|v| v.detection_state == "not_installed")
                 .count(),
-        11,
+        expected_agents,
         "A/B/C states partition all first-refresh items"
     );
     // At least the two fixture agents (.codex, .workbuddy) are installed.
@@ -99,9 +101,9 @@ fn refresh_creates_items_and_is_idempotent() {
         second.items_created, 0,
         "3.8b: refresh must not recreate items"
     );
-    assert_eq!(second.items_attached, 11);
+    assert_eq!(second.items_attached, expected_agents);
     let items_after = hub.stack_items().unwrap();
-    assert_eq!(items_after.len(), 11);
+    assert_eq!(items_after.len(), expected_agents);
     assert_eq!(
         items_after.iter().map(|v| v.id.clone()).collect::<Vec<_>>(),
         items.iter().map(|v| v.id.clone()).collect::<Vec<_>>(),
@@ -142,10 +144,11 @@ fn refresh_keeps_merged_and_confirmed_items_without_duplicates() {
     hub.stack_merge_items(&b, &a).unwrap();
     hub.stack_refresh_detections().unwrap();
 
+    let expected_agents = all_adapters().len();
     let items = hub.stack_items().unwrap();
     assert_eq!(
         items.len(),
-        11,
+        expected_agents,
         "3.8: refresh must not create duplicates after merge"
     );
     let merged = items.iter().find(|v| v.id == b).unwrap();
@@ -159,7 +162,7 @@ fn refresh_keeps_merged_and_confirmed_items_without_duplicates() {
     hub.stack_confirm_item(&a).unwrap();
     hub.stack_refresh_detections().unwrap();
     let items = hub.stack_items().unwrap();
-    assert_eq!(items.len(), 11);
+    assert_eq!(items.len(), expected_agents);
     assert!(items.iter().find(|v| v.id == a).unwrap().confirmed);
 }
 

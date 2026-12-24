@@ -95,7 +95,7 @@
 
 | 验证 | 结果 |
 |---|---|
-| `agents list` | ✅ **11 个适配器**；`qwen-work` = installed（`~/.qwenworkcn/skills` exists）、`doubao-work` = not_installed |
+| `agents list` | ✅ **11 个手写适配器**（2026-12-24 起总计 40 个：+29 声明式目录，见 `tests/adapters_catalog.rs`）；`qwen-work` = installed（`~/.qwenworkcn/skills` exists）、`doubao-work` = not_installed |
 | `skills scan` | ✅ 真实 **396** 个技能（invalid 5、conflicts 7、duplicates 3）；Qwen Work **31** 个（create-skill 1.2.1、dingtalk-* 1.0.64.1、pptx 2.3.3、xlsx 1.0.2、pdf、media-*、qwenwork-guidance 等） |
 | `health --agents --record` | ✅ 新增 **Qwen Work 1.3.1**；ChatGPT 26.1013.40934、Codex 26.623.70822、DSH 0.2.1-rc.2、TRAE CN 3.4.4、WorkBuddy 5.8.3、ZCode 3.16.2；Doubao/TRAE 国际/Claude/Cursor 无版本 |
 | Qwen MCP | 路径 `~/.qwenworkcn/mcp.json` 本机不存在；写入/移除保真由 fixture 测试覆盖（未改真实配置） |
