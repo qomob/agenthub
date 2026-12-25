@@ -10,6 +10,7 @@ pub mod collab;
 pub mod contract;
 pub mod db;
 pub mod deps;
+pub mod engine;
 pub mod impact;
 pub mod error;
 pub mod library;

@@ -79,7 +79,7 @@
 - `optimizer_update_settings`
 - `optimizer_simulate`
 
-## CLI 命令（`crates/agenthub-cli/src/main.rs`，52 个）
+## CLI 命令（`crates/agenthub-cli/src/main.rs`，56 个）
 
 - `agenthub doctor`
 - `agenthub diagnostics`
@@ -106,6 +106,10 @@
 - `agenthub operations approve`
 - `agenthub operations apply`
 - `agenthub operations recover`
+- `agenthub engine info`
+- `agenthub engine request-skill`
+- `agenthub engine request-mcp`
+- `agenthub engine rollback`
 - `agenthub profiles list`
 - `agenthub health`
 - `agenthub backup create`

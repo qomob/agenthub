@@ -406,6 +406,6 @@ CLI 验收时加 `--home /tmp/agenthub-accept/home`（等价于 `AGENTHUB_HOME`�
 
 ## 9. 已验证 / 未验证 / 已知限制
 
-- **已验证**：真实 Mac 安装/分发/更新/回滚验收（历史）；GUI（隔离 home）运行验收（历史）；2026-12-25：Rust 264 个测试、前端 103 个测试、`pnpm build`、`pnpm tauri build`（debug bundle 含 sidecar CLI）、`collab_verify.sh` 17/17、备份恢复/篡改拒绝、handoff symlink 防护、计划目标白名单、崩溃恢复 staging 清理。
+- **已验证**：真实 Mac 安装/分发/更新/回滚验收（历史）；GUI（隔离 home）运行验收（历史）；2026-12-25：Rust 272 个测试、前端 103 个测试、`pnpm build`、`pnpm tauri build`（debug bundle 含 sidecar CLI）、`collab_verify.sh` 17/17、备份恢复/篡改拒绝、handoff symlink 防护、计划目标白名单、崩溃恢复 staging 清理；**Engine API v1**（`engine info|request-skill|request-mcp|rollback` + `docs/INTEGRATION.md`）。
 - **未验证**：签名/公证（DMG 已产出，adhoc 签名）、GUI 自动化、真实 Keychain 正向写入、真实 MCP 配置写入、磁盘满、真实 Agent MCP 客户端端到端、Windows/Linux、部分 adapter 路径与 symlink 行为。
 - **已知限制**：静态审计是启发式规则非完备证明；MCP/凭据静态 unknown；封闭 Agent 只能人工证据且证据为用户输入；版本探测依赖 app bundle/CLI；插件只读、不试连 MCP；未签名/公证；MCP headers 写入目标配置文件时为明文（协议所需）；详见 §8、[VALIDATION.md](VALIDATION.md) 与 [SECURITY.md](SECURITY.md)。

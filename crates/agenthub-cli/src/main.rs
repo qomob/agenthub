@@ -96,6 +96,11 @@ enum Commands {
         #[command(subcommand)]
         command: OperationsCommand,
     },
+    /// External engine API v1: contract info and change requests for other tools.
+    Engine {
+        #[command(subcommand)]
+        command: EngineCommand,
+    },
     /// Inspect capability profiles.
     Profiles {
         #[command(subcommand)]
@@ -389,6 +394,53 @@ enum OperationsCommand {
     Apply(ApplyArgs),
     /// Recover a failed/partial operation from its durable journal.
     Recover(OperationIdArgs),
+}
+
+#[derive(Debug, Subcommand)]
+enum EngineCommand {
+    /// Print the engine contract (version, schema, approval policy, operations).
+    Info,
+    /// Import a skill and create an install plan (request only; never writes Agent dirs).
+    RequestSkill(EngineRequestSkillArgs),
+    /// Create an MCP distribution plan for an existing definition (request only).
+    RequestMcp(EngineRequestMcpArgs),
+    /// Roll back an operation (or `last`) and return the ApiResult envelope.
+    Rollback(EngineRollbackArgs),
+}
+
+#[derive(Debug, Args)]
+struct EngineRequestSkillArgs {
+    #[command(flatten)]
+    import: ImportArgs,
+    /// Target agents as comma separated keys (e.g. codex,workbuddy).
+    #[arg(long, value_name = "KEY,...", value_delimiter = ',', required = true)]
+    agents: Vec<String>,
+    /// Deployment strategy.
+    #[arg(long, value_enum, default_value = "copy")]
+    strategy: StrategyArg,
+    /// Allow plans that overwrite content AgentHub does not own (conflict items).
+    #[arg(long)]
+    force: bool,
+}
+
+#[derive(Debug, Args)]
+struct EngineRequestMcpArgs {
+    /// MCP server id or name (see `mcp list`).
+    #[arg(long, value_name = "SERVER")]
+    server: String,
+    /// Target agents as comma separated keys (e.g. codex,workbuddy).
+    #[arg(long, value_name = "KEY,...", value_delimiter = ',', required = true)]
+    agents: Vec<String>,
+    /// Allow plans that overwrite content AgentHub does not own (conflict items).
+    #[arg(long)]
+    force: bool,
+}
+
+#[derive(Debug, Args)]
+struct EngineRollbackArgs {
+    /// Operation id, or `last` for the most recent rollbackable operation.
+    #[arg(default_value = "last")]
+    target: String,
 }
 
 #[derive(Debug, Subcommand)]
@@ -892,6 +944,7 @@ enum ApiContext {
     Approve,
     Apply,
     Recover,
+    Rollback,
     Inspect,
 }
 
@@ -993,7 +1046,7 @@ fn map_api_error(context: ApiContext, error: &agenthub_core::Error) -> CliError 
             CoreError::ExternalModification(_) => (base, base.exit_code()),
             _ => (base, base.exit_code()),
         },
-        ApiContext::Preview | ApiContext::Recover | ApiContext::Inspect => {
+        ApiContext::Preview | ApiContext::Recover | ApiContext::Rollback | ApiContext::Inspect => {
             (base, base.exit_code())
         }
     };
@@ -1103,6 +1156,12 @@ fn run(cli: Cli) -> CliResult<u8> {
             OperationsCommand::Approve(args) => cmd_operations_approve(&ctx, args),
             OperationsCommand::Apply(args) => cmd_operations_apply(&ctx, args),
             OperationsCommand::Recover(args) => cmd_operations_recover(&ctx, args),
+        },
+        Commands::Engine { command } => match command {
+            EngineCommand::Info => cmd_engine_info(&ctx),
+            EngineCommand::RequestSkill(args) => cmd_engine_request_skill(&ctx, args),
+            EngineCommand::RequestMcp(args) => cmd_engine_request_mcp(&ctx, args),
+            EngineCommand::Rollback(args) => cmd_engine_rollback(&ctx, args),
         },
         Commands::Profiles { command } => match command {
             ProfilesCommand::List => cmd_profiles_list(&ctx),
@@ -2964,6 +3023,136 @@ fn cmd_operations_recover(ctx: &Ctx, args: OperationIdArgs) -> CliResult<u8> {
         for diagnostic in &report.diagnostics {
             println!("  diagnostic: {diagnostic}");
         }
+    }
+    Ok(exit)
+}
+
+// ---------------------------------------------------------------------------
+// engine (external engine API v1)
+// ---------------------------------------------------------------------------
+
+fn cmd_engine_info(ctx: &Ctx) -> CliResult<u8> {
+    let info = api_call(ApiContext::Inspect, ctx.hub.engine_info())?;
+    ctx.emit_api_success(&info)?;
+    if !ctx.json {
+        println!(
+            "AgentHub engine {}  contract={}  apiVersion={}  schemaVersion={}",
+            info.engine_version, info.contract, info.api_version, info.schema_version
+        );
+        println!("  home:        {}", info.home);
+        println!("  data dir:    {}", info.data_dir);
+        println!("  library:     {}", info.library_root);
+        println!(
+            "  approval:    ttl={}min  trusted=[{}]  denied=[{}]",
+            info.approval_ttl_minutes,
+            info.trusted_caller_roles.join(","),
+            info.denied_caller_roles.join(",")
+        );
+        println!("  transports:  {}", info.transports.join(", "));
+        println!(
+            "  adapters:    {} total, {} L4 verified, {} verification required",
+            info.adapters.total,
+            info.adapters.l4_verified,
+            info.adapters.verification_required
+        );
+        println!("Operations:");
+        for operation in &info.operations {
+            println!(
+                "  {:<22} mutating={:<5} requiresApproval={:<5}  {}",
+                operation.name,
+                operation.mutating,
+                operation.requires_approval,
+                operation.cli
+            );
+        }
+    }
+    Ok(EXIT_OK)
+}
+
+fn cmd_engine_request_skill(ctx: &Ctx, args: EngineRequestSkillArgs) -> CliResult<u8> {
+    // The legacy import helper reports plain errors; the engine contract
+    // promises the classified ApiResult envelope for every failure.
+    let source = import_source(&args.import)
+        .map_err(|error| CliError::invalid_input(error.to_string()))?;
+    let request = agenthub_core::engine::EngineSkillRequest {
+        source,
+        skill_path: args.import.skill_path.clone(),
+        version_label: args.import.version_label.clone(),
+        notes: args.import.notes.clone(),
+        agents: args.agents.clone(),
+        strategy: Some(args.strategy.into()),
+        force: args.force,
+    };
+    let outcome = api_call(
+        ApiContext::Inspect,
+        ctx.hub.engine_request_skill(request),
+    )?;
+    ctx.emit_api_success(&outcome)?;
+    if !ctx.json {
+        println!(
+            "Requested install of '{}' ({})",
+            outcome.imported.skill.name, outcome.imported.skill.slug
+        );
+        println!(
+            "  imported: {} (created={})  hash={}",
+            outcome.imported.version.version_label,
+            outcome.imported.created,
+            outcome.imported.skill.content_hash
+        );
+        print_plan(&outcome.plan);
+        println!(
+            "\nNext: agenthub operations preview {}",
+            outcome.plan.operation_id
+        );
+        println!(
+            "      agenthub operations approve {} --plan-hash {}",
+            outcome.plan.operation_id, outcome.plan.plan_hash
+        );
+        println!(
+            "      agenthub operations apply {} --token <token>",
+            outcome.plan.operation_id
+        );
+    }
+    Ok(EXIT_OK)
+}
+
+fn cmd_engine_request_mcp(ctx: &Ctx, args: EngineRequestMcpArgs) -> CliResult<u8> {
+    let request = agenthub_core::engine::EngineMcpRequest {
+        server: args.server,
+        agents: args.agents,
+        force: args.force,
+    };
+    let plan = api_call(ApiContext::Inspect, ctx.hub.engine_request_mcp(request))?;
+    ctx.emit_api_success(&plan)?;
+    if !ctx.json {
+        println!("Requested MCP distribution plan {}", plan.operation_id);
+        print_plan(&plan);
+        println!("\nNext: agenthub operations preview {}", plan.operation_id);
+        println!(
+            "      agenthub operations approve {} --plan-hash {}",
+            plan.operation_id, plan.plan_hash
+        );
+        println!(
+            "      agenthub operations apply {} --token <token>",
+            plan.operation_id
+        );
+    }
+    Ok(EXIT_OK)
+}
+
+fn cmd_engine_rollback(ctx: &Ctx, args: EngineRollbackArgs) -> CliResult<u8> {
+    let outcome = api_call(
+        ApiContext::Rollback,
+        ctx.hub.engine_rollback(&args.target),
+    )?;
+    let exit = operation_status_exit(outcome.result.status);
+    ctx.emit_api_success(&outcome)?;
+    if !ctx.json {
+        println!(
+            "Rolled back operation {} ({})",
+            outcome.rolled_back_operation_id, outcome.operation.summary
+        );
+        print_result(&outcome.result);
     }
     Ok(exit)
 }

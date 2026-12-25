@@ -2,6 +2,18 @@
 
 本项目遵循「没有验证过的能力不写成已提供」的原则；版本号从 `0.1.0` 起。
 
+## Unreleased
+
+### Added
+
+- **外部引擎 API v1（Engine API）**：把事务引擎开放给其他工具复用（其他技能管理器 / IDE 插件 / 脚本 / Agent）。
+  - 新增 `crates/agenthub-core/src/engine.rs`：`ENGINE_CONTRACT = "agenthub.engine"`、`ENGINE_API_VERSION = "1"`、`EngineInfo`（contract / apiVersion / engineVersion / schemaVersion / home+dataDir+libraryRoot / approvalTtlMinutes / trusted+denied caller roles / transports / operations 目录 / adapters 摘要）、`EngineSkillRequest` + `EngineSkillPlan`、`EngineMcpRequest`、`EngineRollback`；`AgentHub::{engine_info, resolve_agent_ids, engine_request_skill, engine_request_mcp, engine_rollback}`。`request-*` 只导入/写库并生成待审批计划，**不写 Agent 目录**；实际写入仍走 `approve_operation_as` + `apply_operation_approved_as`（planHash 绑定、一次性 token、CAS、回滚/恢复）。
+  - 新增 CLI 命令（4 个，全部输出 `ApiResult` 信封）：`agenthub engine info`、`agenthub engine request-skill --path <dir|zip|SKILL.md> --agents ... [--strategy] [--force]`（`--git`/`--ref`/`--skill-path`/`--version-label`/`--notes` 复用导入参数）、`agenthub engine request-mcp --server <id|name> --agents ... [--force]`、`agenthub engine rollback <operation-id|last>`；`engine` 命令与 `operations preview|approve|apply|recover` 共同构成外部工具的标准契约：request → preview → approve → apply → recover/rollback。
+  - `Database::schema_version()` 访问器（`PRAGMA user_version`）。
+  - 新增 `docs/INTEGRATION.md`：三种接入形态（CLI JSON / Rust crate / MCP）、统一信封与退出码、skill 与 MCP 标准流程、Rust 嵌入示例、安全边界、版本兼容策略、回归证据。README / CLI.md / ARCHITECTURE.md 同步；`docs/contract/COMMAND-CATALOG.md` 重生成（CLI 52 → 56 个命令）。
+  - 测试：`crates/agenthub-core/tests/engine_api.rs`（4）与 `crates/agenthub-cli/tests/engine_api.rs`（4）覆盖契约元数据、仅通过 CLI `--json` 的 request→preview→approve→apply→rollback 全流程、未审批拒绝写入、未知 agent/server 的 `INVALID_INPUT` 分类与“错误只写 stderr、零写入”、MCP 分发计划。
+  - 已知边界：`engine request-mcp` 仅支持已存在的 MCP 定义（CLI 仍无 MCP 创建/凭据入口，需 GUI 或 crate 的 `mcp_upsert` + `mcp_set_secret`）；`agenthub-core` 尚未发布到 crates.io，嵌入方需 git/path 依赖；签名/公证仍为 P0 遗留。
+
 ## 0.6.0 — 2026-12-25
 
 ### Security / Fixed（2026-12-25 上线审计整改）

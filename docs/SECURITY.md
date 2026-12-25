@@ -330,10 +330,10 @@ MCP env 值：
 
 ## 6.5 状态标记（已验证 / 未验证 / 已知限制）
 
-- **已验证**：zip 边界、symlink 逃逸拒绝、原子写、快照/回滚、外部修改检测、Keychain 存储与缺失 blocked、损坏配置拒绝覆盖、MCP env 计划脱敏、JSONL 审计；**静态审计不执行脚本/不联网/凭据脱敏**；**人工证据语义与健康状态机**（安全优先、旧版本失效）；Rust 29 套件 255 项 / 前端 16 文件 100 项测试（2026-12-25）、真实 Mac validator/adapter/adopt 验收。
+- **已验证**：zip 边界、symlink 逃逸拒绝、原子写、快照/回滚、外部修改检测、Keychain 存储与缺失 blocked、损坏配置拒绝覆盖、MCP env 计划脱敏、JSONL 审计；**静态审计不执行脚本/不联网/凭据脱敏**；**人工证据语义与健康状态机**（安全优先、旧版本失效）；Rust 272 项 / 前端 16 文件 103 项测试（2026-12-25）、真实 Mac validator/adapter/adopt 验收；Engine API v1 的 request 命令不写 Agent 目录、错误仅写 stderr 且零写入（`tests/engine_api.rs` core 4 + CLI 4）。
 - **未验证**：真实 Keychain 正向写入、真实 MCP 配置写入、GUI 自动化注入测试、并发/中断/磁盘满、非 macOS、签名/公证（DMG 已产出）；静态审计未做 fuzz/对抗样本全量评估。
 - **已知限制**：目标 Agent 配置文件中的 env/headers 为明文（协议所需）、`security -i` 特殊字符回退 argv、快照/备份含凭据且不加密、应用未沙箱/未签名、签名/公证未验证；静态审计是启发式、人工证据为用户输入；见 §0.1/§6/§7。
-- **守卫/回归入口（2026-12-25 增补）**：`crates/agenthub-core/tests/surface_contract.rs`（core 无 Tauri/HTTP 依赖、Tauri 命令定义与 `generate_handler!` 1:1、命令体为薄 `state.run*` 包装、`operations_approve` / `operations_apply_approved` 传 `CallerRole::Gui`、`docs/contract/COMMAND-CATALOG.md` 生成式比对）；审批角色回归 `crates/agenthub-core/tests/v31_operations.rs` 与 `crates/agenthub-cli/tests/v31_contract.rs`。2026-12-25 验证：`./scripts/cargo.sh test -p agenthub-core -p agenthub-cli` 29 套件 255 通过 0 失败；`./scripts/cargo.sh check -p agenthub`、`pnpm typecheck`、`pnpm test`（16 文件 100 项）通过。
+- **守卫/回归入口（2026-12-25 增补）**：`crates/agenthub-core/tests/surface_contract.rs`（core 无 Tauri/HTTP 依赖、Tauri 命令定义与 `generate_handler!` 1:1、命令体为薄 `state.run*` 包装、`operations_approve` / `operations_apply_approved` 传 `CallerRole::Gui`、`docs/contract/COMMAND-CATALOG.md` 生成式比对）；审批角色回归 `crates/agenthub-core/tests/v31_operations.rs` 与 `crates/agenthub-cli/tests/v31_contract.rs`。2026-12-25 验证：`./scripts/cargo.sh test -p agenthub-core -p agenthub-cli` 272 通过 0 失败（含 `engine_api` core 4 + CLI 4）；`./scripts/cargo.sh clippy --workspace --all-targets -- -D warnings`、`./scripts/cargo.sh check -p agenthub`、`pnpm typecheck`、`pnpm test`（16 文件 103 项）通过。
 
 ## 撤销与恢复入口（2026-12-25）
 

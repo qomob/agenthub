@@ -4,7 +4,7 @@
 
 CLI 是同一引擎的薄前端，**默认只打印计划，不会写 Agent 目录**。全局参数：`--home <DIR>`（等价 `AGENTHUB_HOME`，用于隔离测试）、`--json`。
 
-退出码：`0` 成功；`1` 旧（legacy）命令的通用失败；`2` 部分成功 / 计划包含 blocked/conflict / 缺少 `--yes`；`3` 无效输入 / 不支持的 v3.1 能力；`4` 需要审批 / 计划过期 / 审批过期或 token 错误；`5` 运行时失败 / 需要人工恢复。v3.1 命令（`operations preview|approve|apply|recover`、`agents inspect`）在 `--json` 下使用共享 `ApiResult` 信封（成功写 stdout，失败写 stderr）。
+退出码：`0` 成功；`1` 旧（legacy）命令的通用失败；`2` 部分成功 / 计划包含 blocked/conflict / 缺少 `--yes`；`3` 无效输入 / 不支持的 v3.1 能力；`4` 需要审批 / 计划过期 / 审批过期或 token 错误；`5` 运行时失败 / 需要人工恢复。v3.1 命令（`operations preview|approve|apply|recover`、`agents inspect`）与外部引擎命令（`engine info|request-skill|request-mcp|rollback`）在 `--json` 下使用共享 `ApiResult` 信封（成功写 stdout，失败写 stderr）。
 
 `--json` 输出中的 `applied` 字段仅在操作 `status=success` 时为 `true`；partial/failed 时仍返回 `result` 对象，请以退出码与 `result.status` 为准。
 
@@ -104,6 +104,23 @@ $BIN operations recover <operation-id>
 - **recover**：按 `operation_steps` journal 逆序恢复本操作写入且当前 hash 仍等于 `after_hash` 的目标；外部改动保留并报 `needs_manual_recovery`（退出码 5）。
 - **失败输出**：`--json` 下成功/失败都使用共享 `ApiResult` 信封（`{ok, data|error, requestId}`）；失败信封写到 stderr，`error.code` 与退出码由同一分类产生。
 - **退出码**：`0` 成功；`2` 部分成功；`3` 无效输入 / 不支持；`4` 计划过期 / 需要审批 / 审批过期 / token 错误；`5` 运行时失败 / 需要人工恢复（例如 `needs_manual_recovery`）。旧命令仍使用 `1` 作为通用失败。
+
+---
+
+## 外部工具集成（Engine API v1）
+
+面向其他工具（技能管理器、IDE 插件、脚本）的稳定入口：`engine` 命令只生成计划，不写 Agent 目录；写入仍走上面的审批链。完整契约、Rust 嵌入示例与安全边界见 [INTEGRATION.md](INTEGRATION.md)。
+
+```bash
+$BIN --json engine info                         # contract / apiVersion / schemaVersion / 审批策略 / operations / 适配器摘要
+$BIN --json engine request-skill --path <dir|zip|SKILL.md> --agents codex,workbuddy [--strategy copy|symlink] [--force]
+$BIN --json engine request-mcp --server <id-or-name> --agents codex [--force]
+$BIN --json engine rollback <operation-id|last>  # 成功/部分成功操作的回滚；拒绝覆盖外部修改
+```
+
+- 标准外部流程：`engine request-*` → `operations preview` → `operations approve --plan-hash` → `operations apply --token [--idempotency-key]` →（失败）`operations recover` /（成功）`engine rollback`。
+- `engine request-skill` 复用导入 + 计划的语义（导入失败不入库；计划失败时已导入的版本保留，内容寻址幂等）；`engine request-mcp` 要求 MCP 定义已存在（CLI 暂无创建 MCP 定义入口，需 GUI 或 crate 的 `mcp_upsert` + `mcp_set_secret`）。
+- 全部成功/失败输出走 `ApiResult` 信封；`engine rollback` 的退出码按回滚结果状态映射（0 成功 / 2 partial / 5 failed 或需要人工恢复）。
 
 ---
 

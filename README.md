@@ -33,6 +33,21 @@ Skills 和 MCP 配置散落在 `~/.codex`、`~/.trae`、`~/.workbuddy` 等各自
 - **隐私边界**：诊断导出自动剥离 URL query、argv 秘密与主目录路径；MCP header 值只存 macOS Keychain
 - **跨 Agent 协作（L1–L3）**：本地 MCP 工具端点（`agenthub mcp serve`）、文件化 Context Handoff（`.agenthub/handoffs/`）、跨 Agent 验证 provenance 与过期证据检测；只读默认、变更仅生成待人工批准的计划
 
+## 外部工具集成（Engine API v1）
+
+事务引擎开放给其他工具复用：外部管理器 / IDE 插件 / 脚本可通过 **CLI JSON**（`engine` 命令 + `operations` 命令，统一 `ApiResult` 信封与退出码）、**Rust crate**（`AgentHub::engine_*`）或 **MCP 端点** 接入，而不必自己实现计划、审批绑定、CAS、回滚与恢复。
+
+```bash
+agenthub --json engine info                         # 契约版本 / schema / 审批策略 / 操作目录 / 适配器摘要
+agenthub --json engine request-skill --path <skill> --agents codex,workbuddy
+agenthub --json operations preview <operation-id>   # 给人看计划、planHash、warning
+agenthub --json operations approve <operation-id> --plan-hash <hash>
+agenthub --json operations apply <operation-id> --token <one-time-token> --idempotency-key <key>
+agenthub --json engine rollback <operation-id>      # 或 `last`
+```
+
+`request-*` 只写库/计划，**不写 Agent 目录**；写入仍必须经 plan-hash 审批 + 一次性 token；`Mcp`/`Remote` 角色在 MCP 端默认拒绝。详见 [docs/INTEGRATION.md](docs/INTEGRATION.md)。
+
 ## 跨 Agent 协作底座（L1–L3）
 
 - **L1 本地 MCP 端点**：`agenthub mcp serve` 暴露 6 个工具（agents / capabilities / health / handoff read/write / request_change）；只读为主，`request_change` 只生成计划（`operationId` + `planHash`），必须由人批准，每次工具调用写审计

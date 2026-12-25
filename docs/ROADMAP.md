@@ -208,7 +208,7 @@
 
 ## 10. 状态标记（已验证 / 未验证 / 已知限制）
 
-- **已验证**：Phase 0 调研（11 Agent 证据矩阵）；Phase 1 真实 Mac + GUI 验收 + 11 适配器 + 0.4.0 扫描发现/批量采纳（396→112/111）；Phase 2 MCP 正常路径与 env 脱敏；Phase 3 页面/构建/GUI；**Phase 4 验证平台**（DB v2、静态审计/依赖/影响/人工证据/健康状态/Agent 版本，真实 Mac validator）；2026-12-25 0.6.0：Rust 264（core 82 unit + 138 integration + CLI 44）、前端 103 测试、`scripts/collab_verify.sh` 17/17、备份/恢复与篡改拒绝、handoff symlink 防护、计划目标白名单、崩溃恢复 staging 清理、CLI 随 `.app` 分发（sidecar `agenthub-cli`）、CI 与 OSV 审计。
+- **已验证**：Phase 0 调研（11 Agent 证据矩阵）；Phase 1 真实 Mac + GUI 验收 + 11 适配器 + 0.4.0 扫描发现/批量采纳（396→112/111）；Phase 2 MCP 正常路径与 env 脱敏；Phase 3 页面/构建/GUI；**Phase 4 验证平台**（DB v2、静态审计/依赖/影响/人工证据/健康状态/Agent 版本，真实 Mac validator）；2026-12-25：Rust 272（core 82 unit + 142 integration + CLI 48，含 engine_api core 4 + CLI 4）、前端 103 测试、`scripts/collab_verify.sh` 17/17、备份/恢复与篡改拒绝、handoff symlink 防护、计划目标白名单、崩溃恢复 staging 清理、CLI 随 `.app` 分发（sidecar `agenthub-cli`）、CI 与 OSV 审计；**Engine API v1**（外部工具集成契约、`agenthub engine` 4 个 CLI 命令、`docs/INTEGRATION.md`）。
 - **未验证**：签名/公证（DMG 已产出，当前 adhoc 签名）、GUI 自动化、真实 Keychain 正向、真实 MCP 配置写入、磁盘满、真实 Agent MCP 客户端端到端、非 macOS。
 - **已知限制**：静态审计启发式、人工证据用户输入、MCP/凭据 unknown、未签名/公证、GUI 自动化缺失；备份恢复与白名单断言已于 0.6.0 完成；见 §8 风险登记。
 

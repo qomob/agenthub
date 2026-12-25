@@ -849,6 +849,13 @@ impl Database {
         Ok(dir)
     }
 
+    /// Current schema version (`PRAGMA user_version`).
+    pub fn schema_version(&self) -> Result<i64> {
+        Ok(self
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))?)
+    }
+
     /// `PRAGMA integrity_check` + `PRAGMA foreign_key_check`.
     pub fn integrity_check(&self) -> Result<IntegrityReport> {
         let mut details = Vec::new();
