@@ -2,7 +2,22 @@
 
 本项目遵循「没有验证过的能力不写成已提供」的原则；版本号从 `0.1.0` 起。
 
-## Unreleased
+## 0.6.0 — 2026-12-25
+
+### Security / Fixed（2026-12-25 上线审计整改）
+
+- **Handoff 项目边界 symlink 防护**：`collab.rs` 新增 `handoff_dir_checked` / `reject_symlinked_handoff_file`；`.agenthub`、`handoffs` 任一为 symlink 或解析后逃出规范化项目根即返回 `Blocked`；读取时跳过 symlink 文件、写入前拒绝 symlink 目标。回归测试 `tests/collab.rs::handoff_refuses_symlinked_project_directories_and_files`。
+- **计划目标白名单断言**：新增 `AgentHub::validate_plan_targets`（`service.rs`），在发放审批 token 与执行 apply 前校验每个非 blocked 计划项的目标位于 adapter 安装根 / 用户自定义 skill 根 / MCP 目标 / 已记录的 installation 之内；不满足返回 `Blocked`。测试 `tests/v31_operations.rs::apply_rejects_tampered_plan_target_outside_allowed_roots`。
+- **崩溃残留 staging 清理**：copy 安装的 staging 目录改为确定性命名 `.agenthub-staging-<operationId>-<index>`；`Executor::recover` 清理崩溃遗留的 staging 目录并记入 diagnostics。测试 `recover_removes_orphan_copy_staging_directory`。
+- **CLI 并发 handoff 重试**：`agenthub handoff new` 在 runtime lock 忙时做 25×40ms 有界重试（与 MCP 工具环一致）；10 路并发 CLI 进程测试 `concurrent_cli_handoffs_retry_runtime_lock`。
+- **依赖安全升级**：`serde_json` 1.0.157、`rusqlite` 0.44 / `libsqlite3-sys` 0.41（bundled SQLite ≥ 3.54）、`zip` 9.10.1、`tokio` 1.55.0、`url` 2.5.9、`tao` 0.38.0、`cookie` 0.18.4；`chrono` 迁移为 `time` 0.3（本地日期 / RFC3339 / 路径时间戳），`serde_yaml`（unsafe-libyaml）迁移为 safe-Rust 的 `serde-saphyr` 3；前端 `vue-i18n` 11.6.0、`vite` 8.4.6、`@tauri-apps/*` 对齐 Rust crate 版本，`pnpm.overrides` 固定 `glob` 14.0.9 / `minimatch` 11.0.22 / `semver` 7.8.6 / `parse5` 8.1.1。新增 `scripts/osv_audit.py` 与 `scripts/osv-allowlist.json`（CI 门禁；仅保留 3 条 Linux-only 未维护传递依赖豁免：zbus_names / zvariant / zvariant_derive）。
+- **CLI 随桌面应用分发**：`src-tauri/tauri.conf.json` 配置 `bundle.externalBin: ["binaries/agenthub-cli"]`，`pnpm sidecar`（`scripts/prepare-sidecar.sh`）构建并暂存 CLI；`.app/Contents/MacOS/agenthub-cli` 随 DMG 提供 `mcp serve`、`collab bootstrap`、`collab register-mcp`、`handoff`、`projects`、`engine` 等命令。
+- **CI 与验收脚本**：新增 `.github/workflows/ci.yml`（前端 typecheck/test/build、Rust core+CLI 测试、surface_contract、`clippy --workspace --all-targets -- -D warnings`、Tauri check、三个验收脚本、OSV 审计）；`v31_acceptance.sh`/`stack_acceptance.sh` 的 schema 断言更新为 v5；`v31_acceptance.sh` 默认不再读取真实 `~/.agenthub`，仅 `AGENTHUB_ACCEPTANCE_COPY_REAL_DB=1` opt-in，副本使用 0700 目录、检查后立即删除。
+- **CLI JSON `applied` 语义**：`skills install/uninstall`、`mcp add/distribute`、`collab bootstrap` 等只在操作 `Success` 时输出 `"applied": true`；partial/failed 为 `false`，以退出码与 `result.status` 为准。测试 `failed_install_reports_applied_false_and_failed_status`。
+- **日志保留**：`audit_events` 保留最新 20,000 行（按 rowid 保留最近插入）；`logs/operations.log` ≥ 5 MiB 轮转为 `operations.log.1`（只保留一份轮转文件）。测试 `audit_events_are_pruned_to_retention_limit`、`operations_log_rotates_at_threshold`。
+- **Clippy 清零**：`CliError` 的 `ApiFailure` 装箱，修复 `result_large_err` 等全部告警；`cargo clippy --workspace --all-targets -- -D warnings` 通过。
+- **文档与合规**：更新 `SECURITY.md` / `ROADMAP.md` / `ARCHITECTURE.md` / `PRD.md` / `TEST-PLAN.md` 中过时的「备份恢复未实现 / target_within_roots / 视图数」表述；新增 `scripts/gen_licenses.py`，生成 `docs/THIRD_PARTY_NPM.txt`（91 个生产包）与 `docs/THIRD_PARTY_RUST.txt`（482 个 crates.io 包）；`.gitignore` 增加 `src-tauri/binaries/`、`/docs/promotion/`、`/.workbuddy/`。
+- **尚未解决（P0，明确留待后续）**：macOS 代码签名与 Apple notarization（仍为 adhoc 签名；公开分发前必须完成）。
 
 ### Added
 
@@ -13,28 +28,8 @@
   - 新增 `docs/INTEGRATION.md`：三种接入形态（CLI JSON / Rust crate / MCP）、统一信封与退出码、skill 与 MCP 标准流程、Rust 嵌入示例、安全边界、版本兼容策略、回归证据。README / CLI.md / ARCHITECTURE.md 同步；`docs/contract/COMMAND-CATALOG.md` 重生成（CLI 52 → 56 个命令）。
   - 测试：`crates/agenthub-core/tests/engine_api.rs`（4）与 `crates/agenthub-cli/tests/engine_api.rs`（4）覆盖契约元数据、仅通过 CLI `--json` 的 request→preview→approve→apply→rollback 全流程、未审批拒绝写入、未知 agent/server 的 `INVALID_INPUT` 分类与“错误只写 stderr、零写入”、MCP 分发计划。
   - 已知边界：`engine request-mcp` 仅支持已存在的 MCP 定义（CLI 仍无 MCP 创建/凭据入口，需 GUI 或 crate 的 `mcp_upsert` + `mcp_set_secret`）；`agenthub-core` 尚未发布到 crates.io，嵌入方需 git/path 依赖；签名/公证仍为 P0 遗留。
-
-## 0.6.0 — 2026-12-25
-
-### Security / Fixed（2026-12-25 上线审计整改）
-
-- **Handoff 项目边界 symlink 防护**：`collab.rs` 新增 `handoff_dir_checked` / `reject_symlinked_handoff_file`；`.agenthub`、`handoffs` 任一为 symlink 或解析后逃出规范化项目根即返回 `Blocked`；读取时跳过 symlink 文件、写入前拒绝 symlink 目标。回归测试 `tests/collab.rs::handoff_refuses_symlinked_project_directories_and_files`。
-- **计划目标白名单断言**：新增 `AgentHub::validate_plan_targets`（`service.rs`），在发放审批 token 与执行 apply 前校验每个非 blocked 计划项的目标位于 adapter 安装根 / 用户自定义 skill 根 / MCP 目标 / 已记录的 installation 之内；不满足返回 `Blocked`。测试 `tests/v31_operations.rs::apply_rejects_tampered_plan_target_outside_allowed_roots`。
-- **崩溃残留 staging 清理**：copy 安装的 staging 目录改为确定性命名 `.agenthub-staging-<operationId>-<index>`；`Executor::recover` 清理崩溃遗留的 staging 目录并记入 diagnostics。测试 `recover_removes_orphan_copy_staging_directory`。
-- **CLI 并发 handoff 重试**：`agenthub handoff new` 在 runtime lock 忙时做 25×40ms 有界重试（与 MCP 工具环一致）；10 路并发 CLI 进程测试 `concurrent_cli_handoffs_retry_runtime_lock`。
-- **依赖安全升级**：`serde_json` 1.0.157、`rusqlite` 0.44 / `libsqlite3-sys` 0.41（bundled SQLite ≥ 3.54）、`zip` 9.10.1、`tokio` 1.55.0、`url` 2.5.9、`tao` 0.38.0、`cookie` 0.18.4；`chrono` 迁移为 `time` 0.3（本地日期 / RFC3339 / 路径时间戳），`serde_yaml`（unsafe-libyaml）迁移为 safe-Rust 的 `serde-saphyr` 3；前端 `vue-i18n` 11.6.0、`vite` 8.4.6、`@tauri-apps/*` 对齐 Rust crate 版本，`pnpm.overrides` 固定 `glob` 14.0.9 / `minimatch` 11.0.22 / `semver` 7.8.6 / `parse5` 8.1.1。新增 `scripts/osv_audit.py` 与 `scripts/osv-allowlist.json`（CI 门禁；仅保留 3 条 Linux-only 未维护传递依赖豁免：zbus_names / zvariant / zvariant_derive）。
-- **CLI 随桌面应用分发**：`src-tauri/tauri.conf.json` 配置 `bundle.externalBin: ["binaries/agenthub-cli"]`，`pnpm sidecar`（`scripts/prepare-sidecar.sh`）构建并暂存 CLI；`.app/Contents/MacOS/agenthub-cli` 随 DMG 提供 `mcp serve`、`collab bootstrap`、`collab register-mcp`、`handoff`、`projects` 等命令。
-- **CI 与验收脚本**：新增 `.github/workflows/ci.yml`（前端 typecheck/test/build、Rust core+CLI 测试、surface_contract、`clippy --workspace --all-targets -- -D warnings`、Tauri check、三个验收脚本、OSV 审计）；`v31_acceptance.sh`/`stack_acceptance.sh` 的 schema 断言更新为 v5；`v31_acceptance.sh` 默认不再读取真实 `~/.agenthub`，仅 `AGENTHUB_ACCEPTANCE_COPY_REAL_DB=1` opt-in，副本使用 0700 目录、检查后立即删除。
-- **CLI JSON `applied` 语义**：`skills install/uninstall`、`mcp add/distribute`、`collab bootstrap` 等只在操作 `Success` 时输出 `"applied": true`；partial/failed 为 `false`，以退出码与 `result.status` 为准。测试 `failed_install_reports_applied_false_and_failed_status`。
-- **日志保留**：`audit_events` 保留最新 20,000 行（按 rowid 保留最近插入）；`logs/operations.log` ≥ 5 MiB 轮转为 `operations.log.1`（只保留一份轮转文件）。测试 `audit_events_are_pruned_to_retention_limit`、`operations_log_rotates_at_threshold`。
-- **Clippy 清零**：`CliError` 的 `ApiFailure` 装箱，修复 `result_large_err` 等全部告警；`cargo clippy --workspace --all-targets -- -D warnings` 通过。
-- **文档与合规**：更新 `SECURITY.md` / `ROADMAP.md` / `ARCHITECTURE.md` / `PRD.md` / `TEST-PLAN.md` 中过时的「备份恢复未实现 / target_within_roots / 视图数」表述；新增 `scripts/gen_licenses.py`，生成 `docs/THIRD_PARTY_NPM.txt`（91 个生产包）与 `docs/THIRD_PARTY_RUST.txt`（482 个 crates.io 包）；`.gitignore` 增加 `src-tauri/binaries/`、`/docs/promotion/`、`/.workbuddy/`。
-- **尚未解决（P0，明确留待后续）**：macOS 代码签名与 Apple notarization（仍为 adhoc 签名；公开分发前必须完成）。
-
-### Added
-
 - **审批调用者角色 `CallerRole`（2026-12-25 追加）**：`model::CallerRole::{Local, Cli, Gui, Mcp, Remote}`；只有本地可信面（Local/Cli/Gui）可 `approve_operation_as` / `apply_operation_approved_as`，`Mcp`/`Remote` 在读写任何状态前返回 `Blocked`（`PERMISSION_DENIED`）。`ApprovalGrant.callerRole`、`OperationView.approvedBy`（`local-user(cli|gui)`，复用既有 `approved_by` 列，无 schema 迁移）；审计事件 `operation.approved` 与新 `operation.apply` 带 `callerRole`。CLI 固定传 `Cli`、Tauri 命令固定传 `Gui`、兼容入口 `approve_operation`/`apply_operation_approved` 为 `Local`；`operations preview` 打印 `approved by`。顺带修正 MCP `request_change` 的下一步提示 `--hash` → `--plan-hash`。测试：`tests/v31_operations.rs` +2（角色门禁与审计标签）、CLI `v31_contract.rs` 断言 `callerRole=cli`。
-- **边界与命令面守卫（2026-12-25 追加）**：新增 `crates/agenthub-core/tests/surface_contract.rs`：core 不得依赖 Tauri/HTTP 客户端、`#[tauri::command]` ↔ `tauri::generate_handler!` 1:1 且全部为 `state.run*` 薄封装、`operations_approve`/`operations_apply_approved` 必须传 `CallerRole::Gui`；生成并逐字校验 `docs/contract/COMMAND-CATALOG.md`（73 Tauri 命令 + 52 CLI 命令；`UPDATE_CONTRACT_CATALOG=1` 重生成）。
+- **边界与命令面守卫（2026-12-25 追加）**：新增 `crates/agenthub-core/tests/surface_contract.rs`：core 不得依赖 Tauri/HTTP 客户端、`#[tauri::command]` ↔ `tauri::generate_handler!` 1:1 且全部为 `state.run*` 薄封装、`operations_approve`/`operations_apply_approved` 必须传 `CallerRole::Gui`；生成并逐字校验 `docs/contract/COMMAND-CATALOG.md`（73 Tauri 命令 + 56 CLI 命令；`UPDATE_CONTRACT_CATALOG=1` 重生成）。
 - **自带协作技能仓库化（2026-12-25 追加）**：`skills/agenthub/SKILL.md` + `references/cli.md` + `references/change-flow.md` 为唯一来源，`collab.rs` 用 `include_str!` 嵌入（无内联副本），`collab bootstrap` 一并物化 `references/`；技能版本 1.1.0。
 - **文档导航与安全边界（2026-12-25 追加）**：`docs/ARCHITECTURE.md` 新增 §8.4 变更路由表与 §8.5 dispatch 端到端轨迹；新增目录级 `AGENTS.md`（core src / adapters / CLI / src-tauri）与根 `First Class Citizens`；`docs/SECURITY.md` 新增 §0.1 控制强度分级（确定性执行 / 环境依赖 / 仅提示 / 非目标）、CallerRole 说明与撤销/恢复入口表；`docs/CLI.md` 增 v3.1 审批链章节；设计记录见 `docs/proposals/ORCA_LESSONS_2026-12-25.md`（只借鉴 Orca 模式，无第三方代码/素材）。
 - **handoff 任务线与检索（2026-12-25 追加）**：`Handoff` / `HandoffSummary` / `HandoffWriteRequest` 增加 `topic`（≤128 字符任务线标签）与 `parent_id`（上一份 handoff id；省略 topic 时从 parent 继承，更新时省略保留原链接；parent 必须存在，拒绝自引用 / 祖先环 / 已有环链，父链上限 512；`topic` 与 `parent_id` 随写入审计）。`handoff list` 与 MCP `agenthub_handoff_read` 支持 `status` / `from_agent` / `to_agent` / `topic` / `query` / `limit` 过滤（`HandoffListFilter`；非法 status 与 `limit=0` 报错）；`handoff new --json` 与 MCP `agenthub_handoff_write` 返回顶层 `similarHandoffs`（goal 归一化相等、≥6 字符互相包含、或同 topic 未完成；排除自身，最多 5 条），人类输出给出更新提示。旧 handoff JSON 无新字段仍可读取（文件存储，**无 schema 迁移**）。Tauri `handoff_list` 接受可选 `filter`，TS 类型与 API 同步。测试：核心 `tests/collab.rs` 15→18 项（任务线/继承/循环拒绝/过滤/相似提示/旧文件兼容 + MCP 参数与错误）；CLI `collab_cli.rs` 5→6 项；`scripts/collab_verify.sh` 15→17 项 PASS。
